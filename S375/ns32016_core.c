@@ -937,6 +937,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
                                   NS32016_READ read_byte,
                                   NS32016_WRITE write_byte,
                                   NS32016_VALIDATE validate,
+                                  NS32016_READ user_read,
+                                  NS32016_WRITE user_write,
                                   uint8 prefix, unsigned offset)
 {
     uint8 lo, hi;
@@ -969,6 +971,54 @@ static t_stat extended_instruction(NS32016_STATE *s,
      * Initially support MSR access with translation disabled.
      * Other MMU functions must not silently succeed.
      */
+    if (prefix == 0xae) {
+        unsigned reg = (word >> 3) & 7;
+        uint32 source, destination;
+
+        if ((s->psr & PSR_U) ||
+            !(word & 4) ||
+            (reg != 1 && reg != 3) ||
+            size == 3 ||
+            !user_read || !user_write)
+            return STOP_NOCPU;
+
+        m[0].gen = word >> 11;
+        m[1].gen = (word >> 6) & 31;
+        m[0].size = m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = effective_address(s, read_byte, &m[0], &source);
+        if (status != SCPE_OK)
+            return status;
+
+        status = effective_address(s, read_byte, &m[1], &destination);
+        if (status != SCPE_OK)
+            return status;
+
+        /*
+         * MOVUS: user source, supervisor destination.
+         * MOVSU: supervisor source, user destination.
+         *
+         * Propagate MMU aborts to the architectural exception
+         * mechanism. UNIX handles page-in and access failures.
+         */
+        status = read_le(reg == 3 ? user_read : read_byte,
+                         source, size, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        status = write_le(reg == 1 ? user_write : write_byte,
+                          destination, size, a);
+        if (status != SCPE_OK)
+            return status;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     if (prefix == 0x1e) {
         unsigned mmureg = (word >> 7) & 15;
 
@@ -1975,7 +2025,9 @@ static t_stat module_read(NS32016_READ read_byte, uint32 address,
 }
 
 static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
-                      NS32016_WRITE write_byte, NS32016_VALIDATE validate, t_bool *svc)
+                      NS32016_WRITE write_byte, NS32016_VALIDATE validate,
+                      NS32016_READ user_read,
+                      NS32016_WRITE user_write, t_bool *svc)
 {
     unsigned offset = 0;
     uint8 op, byte;
@@ -2242,11 +2294,11 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
     }
 
     if (op == 0x3e || op == 0xbe)
-        return extended_instruction(s, read_byte, write_byte, validate,
+        return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
                                     op, offset);
 
-    if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e || op == 0xee || op == 0x6e)
-        return extended_instruction(s, read_byte, write_byte, validate,
+    if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e || op == 0xee || op == 0x6e || op == 0xae)
+        return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
                                     op, offset);
 
     if ((op & 3) == 2)
@@ -2809,12 +2861,14 @@ t_stat ns32016_abort(NS32016_STATE *s,
 }
 
 t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
-                    NS32016_WRITE write_byte, NS32016_VALIDATE validate)
+                    NS32016_WRITE write_byte, NS32016_VALIDATE validate,
+                    NS32016_READ user_read,
+                    NS32016_WRITE user_write)
 {
     NS32016_STATE next = *s;
     t_bool svc = FALSE;
     t_stat status = execute(&next, read_byte, write_byte,
-                            validate, &svc);
+                            validate, user_read, user_write, &svc);
 
     if (status == SCPE_OK && svc)
         return exception_entry(s, read_byte, write_byte, 5, FALSE);

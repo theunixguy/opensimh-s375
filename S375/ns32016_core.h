@@ -42,6 +42,8 @@ t_stat ns32016_interrupt(NS32016_STATE *s,
                         uint8 vector);
 
 t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
-                    NS32016_WRITE write_byte, NS32016_VALIDATE validate);
+                    NS32016_WRITE write_byte, NS32016_VALIDATE validate,
+                    NS32016_READ user_read,
+                    NS32016_WRITE user_write);
 
 #endif

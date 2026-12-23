@@ -390,6 +390,30 @@ static t_stat cpu_bus_write(t_addr addr, uint8 value)
     return status;
 }
 
+static t_stat cpu_user_read(t_addr addr, uint8 *value)
+{
+    t_addr physical;
+    t_stat status = mmu_translate_access(
+        addr, FALSE, TRUE, &physical, NULL);
+
+    if (status != SCPE_OK)
+        return status;
+
+    return cpu_phys_read(physical, value);
+}
+
+static t_stat cpu_user_write(t_addr addr, uint8 value)
+{
+    t_addr physical;
+    t_stat status = mmu_translate_access(
+        addr, TRUE, TRUE, &physical, NULL);
+
+    if (status != SCPE_OK)
+        return status;
+
+    return cpu_phys_write(physical, value);
+}
+
 t_stat sim_instr(void)
 {
     t_stat status;
@@ -439,7 +463,8 @@ t_stat sim_instr(void)
         cpu_mmu_fault_pending = FALSE;
 
         status = ns32016_step(&cpu, cpu_bus_read, cpu_bus_write,
-                             cpu_mmu_validate);
+                             cpu_mmu_validate, cpu_user_read,
+                             cpu_user_write);
 
         if (status != SCPE_OK) {
             if (!cpu_mmu_fault_pending)
