@@ -7,7 +7,7 @@ Part of the BitHistory.org Symmetric 375 preservation project.
 
 ## Development status
 
-Initial simulator framework and physical memory subsystem.
+Initial CPU instruction execution and physical memory subsystem.
 
 Implemented:
 - OpenSIMH console integration.
@@ -22,7 +22,7 @@ Implemented:
 - Explicit stop for unimplemented instruction execution.
 
 Not yet implemented:
-- NS32000 instruction execution and disassembly.
+- Remaining NS32000 instruction execution and disassembly.
 - Processor status and control registers.
 - Remaining physical address decoding and MMU.
 - Reset-time ROM mapping and hardware reset semantics.
@@ -46,8 +46,8 @@ OpenSIMH baseline commit:
 
 The MAME NS32000 implementation by Patrick Mackinlay,
 licensed under BSD-3-Clause, is a planned reference for CPU
-development. No MAME source code has been incorporated into
-this initial framework.
+development. Selected instruction decoding and execution logic
+has now been adapted from MAME into native C.
 
 Third-party code will retain its original copyright notices,
 license terms and source attribution.
@@ -56,6 +56,7 @@ Historical ROMs, disk images and recovered proprietary software
 are maintained separately from the emulator source repository.
 
 New S375 framework code is provided under the MIT license.
+The adapted NS32016 core is licensed under BSD-3-Clause.
 
 ## Physical memory
 
@@ -99,3 +100,46 @@ and comparing them against the original assembled ROM images.
 
 Both original firmware images remained unchanged.
 No historical firmware is distributed in this repository.
+
+## NS32016 processor development
+
+Original hardware: National Semiconductor NS32016D-10,
+with an external NS32082 memory management unit.
+
+The initial CPU implementation adapts selected logic from
+Patrick Mackinlay's MAME NS32000 implementation:
+
+- Source: src/devices/cpu/ns32000/ns32000.cpp
+- Upstream commit: cc6ee26353d36ed2342548d78da24f8e84e22adf
+- License: BSD-3-Clause (see LICENSE.ns32016).
+
+Implemented:
+- General-purpose and processor register state.
+- Single-instruction stepping.
+- Instruction fetch using the physical memory interface.
+- All 16 conditional branch conditions.
+- Signed 7-, 14- and 30-bit displacements.
+- LPR with immediate and general-register operands.
+- NOP.
+- Controlled stop at unsupported instructions.
+
+Testing:
+
+    python3 S375/test_cpu.py
+    python3 S375/test_memory.py
+
+On 2026-12-23 the first three instructions of both original
+monitor ROM revisions were successfully executed:
+
+| Register or address | Monitor 1.9 | Monitor 1.11 |
+|---|---|---|
+| MOD | 0010 | 0010 |
+| SB | 800FF0 | 80131C |
+| Branch destination | 800030 | 800030 |
+
+Execution began at the documented high ROM address 800000.
+This was an instruction-execution test, not a hardware reset
+or a complete monitor boot.
+
+Instruction timing, interrupt delivery, exception semantics,
+MMU translation and reset-time ROM mapping remain incomplete.

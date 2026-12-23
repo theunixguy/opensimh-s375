@@ -16,7 +16,8 @@ DEVICE *sim_devices[] = {
 
 const char *sim_stop_messages[SCPE_BASE] = {
     "Unknown error",
-    "CPU execution not yet implemented"
+    "Instruction or CPU feature not implemented",
+    "Breakpoint"
 };
 
 t_stat sim_load(FILE *ptr, CONST char *cptr,

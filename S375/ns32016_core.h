@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) Patrick Mackinlay */
+/* Copyright (c) 2026 Garrett S. Meiers */
+/* See LICENSE.ns32016. */
+
+#ifndef NS32016_CORE_H
+#define NS32016_CORE_H
+
+#include "sim_defs.h"
+
+typedef struct {
+    uint32 pc;
+    uint32 r[8];
+    uint32 sb;
+    uint32 fp;
+    uint32 sp0;
+    uint32 sp1;
+    uint32 intbase;
+    uint16 psr;
+    uint16 mod;
+    uint32 cfg;
+} NS32016_STATE;
+
+typedef t_stat (*NS32016_READ)(t_addr, uint8 *);
+
+t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte);
+
+#endif

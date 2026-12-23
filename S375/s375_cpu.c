@@ -2,9 +2,9 @@
 /* Symmetric 375 simulator: initial CPU framework */
 
 #include "s375_defs.h"
+#include "ns32016_core.h"
 
-static uint32 cpu_pc;
-static uint32 cpu_gpr[8];
+static NS32016_STATE cpu;
 
 static t_stat cpu_reset(DEVICE *dptr);
 
@@ -34,15 +34,23 @@ static t_stat cpu_deposit(t_value value, t_addr addr,
 }
 
 REG cpu_reg[] = {
-    { HRDATAD(PC, cpu_pc, 32, "Program counter") },
-    { HRDATAD(R0, cpu_gpr[0], 32, "General-purpose register 0") },
-    { HRDATAD(R1, cpu_gpr[1], 32, "General-purpose register 1") },
-    { HRDATAD(R2, cpu_gpr[2], 32, "General-purpose register 2") },
-    { HRDATAD(R3, cpu_gpr[3], 32, "General-purpose register 3") },
-    { HRDATAD(R4, cpu_gpr[4], 32, "General-purpose register 4") },
-    { HRDATAD(R5, cpu_gpr[5], 32, "General-purpose register 5") },
-    { HRDATAD(R6, cpu_gpr[6], 32, "General-purpose register 6") },
-    { HRDATAD(R7, cpu_gpr[7], 32, "General-purpose register 7") },
+    { HRDATAD(PC, cpu.pc, 32, "Program counter") },
+    { HRDATAD(R0, cpu.r[0], 32, "General-purpose register 0") },
+    { HRDATAD(R1, cpu.r[1], 32, "General-purpose register 1") },
+    { HRDATAD(R2, cpu.r[2], 32, "General-purpose register 2") },
+    { HRDATAD(R3, cpu.r[3], 32, "General-purpose register 3") },
+    { HRDATAD(R4, cpu.r[4], 32, "General-purpose register 4") },
+    { HRDATAD(R5, cpu.r[5], 32, "General-purpose register 5") },
+    { HRDATAD(R6, cpu.r[6], 32, "General-purpose register 6") },
+    { HRDATAD(R7, cpu.r[7], 32, "General-purpose register 7") },
+    { HRDATAD(SB, cpu.sb, 32, "Static base") },
+    { HRDATAD(FP, cpu.fp, 32, "Frame pointer") },
+    { HRDATAD(SP0, cpu.sp0, 32, "Interrupt stack pointer") },
+    { HRDATAD(SP1, cpu.sp1, 32, "User stack pointer") },
+    { HRDATAD(INTBASE, cpu.intbase, 32, "Interrupt base") },
+    { HRDATAD(PSR, cpu.psr, 16, "Processor status") },
+    { HRDATAD(MOD, cpu.mod, 16, "Module register") },
+    { HRDATAD(CFG, cpu.cfg, 32, "Configuration register") },
     { NULL }
 };
 
@@ -63,12 +71,28 @@ DEVICE cpu_dev = {
 
 static t_stat cpu_reset(DEVICE *dptr)
 {
-    cpu_pc = 0;
-    memset(cpu_gpr, 0, sizeof(cpu_gpr));
+    memset(&cpu, 0, sizeof(cpu));
     return SCPE_OK;
 }
 
 t_stat sim_instr(void)
 {
-    return STOP_NOCPU;
+    t_stat status;
+
+    for (;;) {
+        if (sim_interval <= 0) {
+            status = sim_process_event();
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        if (sim_brk_summ && sim_brk_test(cpu.pc, SWMASK('E')))
+            return STOP_IBKPT;
+
+        status = ns32016_step(&cpu, s375_read_byte);
+        if (status != SCPE_OK)
+            return status;
+
+        --sim_interval;
+    }
 }
