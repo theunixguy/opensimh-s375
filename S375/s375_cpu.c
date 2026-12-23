@@ -56,6 +56,9 @@ REG cpu_reg[] = {
     { HRDATAD(MOD, cpu.mod, 16, "Module register") },
     { HRDATAD(CFG, cpu.cfg, 32, "Configuration register") },
     { HRDATAD(MSR, cpu.msr, 32, "MMU status register") },
+    { HRDATAD(EIA, cpu.eia, 32, "MMU exception address") },
+    { HRDATAD(PTB0, cpu.ptb[0], 32, "MMU page table base 0") },
+    { HRDATAD(PTB1, cpu.ptb[1], 32, "MMU page table base 1") },
     { HRDATAD(BOOTMAP, cpu_bootmap, 1, "Provisional boot ROM overlay") },
     { HRDATAD(IPL, cpu_ipl, 8, "Hardware diagnostic display") },
     { NULL }
@@ -106,7 +109,7 @@ static t_stat cpu_boot(int32 unit, DEVICE *dptr)
     return SCPE_OK;
 }
 
-static t_stat cpu_bus_read(t_addr addr, uint8 *value)
+static t_stat cpu_phys_read(t_addr addr, uint8 *value)
 {
     if (addr == 0x7ffe00u || addr == 0xfffe00u)
         return STOP_HW;
@@ -120,14 +123,29 @@ static t_stat cpu_bus_read(t_addr addr, uint8 *value)
     return s375_read_byte(addr, value);
 }
 
-static t_stat cpu_bus_write(t_addr addr, uint8 value)
+static t_stat cpu_phys_write(t_addr addr, uint8 value)
 {
     if (addr == 0x7ffe00u && !cpu_bootmap)
         return STOP_HW;
 
     if (addr == 0xfffe00u ||
         (cpu_bootmap && addr == 0x7ffe00u)) {
+        if (cpu_ipl == value)
+            return SCPE_OK;
+
+        if (cpu_ipl == value)
+            return SCPE_OK;
+
         cpu_ipl = value;
+
+        /*
+         * During UNIX operation this register changes frequently
+         * as the kernel raises and lowers interrupt priority.
+         * Keep the register updated without disrupting the console.
+         */
+        if (cpu.msr & 0x00020000u)
+            return SCPE_OK;
+
         return sim_messagef(SCPE_OK,
                             "S375 IPL display: %02X\n", value);
     }
@@ -139,6 +157,186 @@ static t_stat cpu_bus_write(t_addr addr, uint8 value)
         return s375_io_write(addr, value);
 
     return s375_write_byte(addr, value);
+}
+
+/*
+ * NS32082 uncached two-level page-table walker.
+ *
+ * Reference: Patrick Mackinlay's BSD-3-Clause NS32082
+ * implementation and the original NSC/Symmetric MMU definitions.
+ *
+ * CPU memory accesses are virtual; page-table accesses are physical.
+ */
+
+#define MMU_TU       0x00010000u
+#define MMU_TS       0x00020000u
+#define MMU_DS       0x00040000u
+#define MMU_AO       0x00080000u
+
+#define MMU_PTE_V    0x00000001u
+#define MMU_PTE_PL   0x00000006u
+#define MMU_PTE_R    0x00000008u
+#define MMU_PTE_M    0x00000010u
+
+static t_stat mmu_read_pte(t_addr address, uint32 *pte)
+{
+    unsigned i;
+    uint8 byte;
+    t_stat status;
+
+    *pte = 0;
+
+    for (i = 0; i < 4; ++i) {
+        status = s375_read_byte(address + i, &byte);
+        if (status != SCPE_OK)
+            return status;
+
+        *pte |= (uint32)byte << (i * 8);
+    }
+
+    return SCPE_OK;
+}
+
+static t_stat mmu_fault(uint32 va, t_bool user_space,
+                        t_bool write, uint32 reason)
+{
+    cpu.eia = va | (user_space ? 0x80000000u : 0);
+
+    cpu.msr &= ~0x00001d39u;
+    cpu.msr |= 1u | reason | (write ? 0 : 0x100u);
+
+    /*
+     * Stop with fault state preserved until exception delivery
+     * and restartable instructions have been implemented.
+     */
+    return sim_messagef(STOP_NOCPU,
+        "MMU fault: VA=%06X MSR=%08X EIA=%08X PC=%08X\n",
+        va, cpu.msr, cpu.eia, cpu.pc);
+}
+
+static t_stat mmu_translate(t_addr address, t_bool write,
+                            t_addr *physical)
+{
+    uint32 va = (uint32)address & 0x00ffffffu;
+    t_bool user = (cpu.psr & 0x0100u) != 0;
+    t_bool user_space;
+    uint32 access, ptb, pte1, pte2, reason;
+    t_addr pte1_address, pte2_address;
+    t_stat status;
+
+    *physical = va;
+
+    if (!(cpu.msr & (user ? MMU_TU : MMU_TS)))
+        return SCPE_OK;
+
+    user_space = user && (cpu.msr & MMU_DS);
+
+    if (user && !(cpu.msr & MMU_AO))
+        access = write ? 6 : 4;
+    else
+        access = write ? 2 : 0;
+
+    ptb = cpu.ptb[user_space ? 1 : 0];
+
+    /* First-level table: 256 entries spanning 16 MB. */
+    pte1_address = ((ptb & 0x80000000u) >> 7) |
+                   (ptb & 0x00fffc00u) |
+                   ((va & 0x00ff0000u) >> 14);
+
+    status = mmu_read_pte(pte1_address, &pte1);
+    if (status != SCPE_OK)
+        return status;
+
+    reason = 0;
+
+    if (!(pte1 & MMU_PTE_V))
+        reason |= 0x10u;
+
+    if (access > (pte1 & MMU_PTE_PL))
+        reason |= 0x08u;
+
+    if (reason)
+        return mmu_fault(va, user_space, write, reason);
+
+    if (!(pte1 & MMU_PTE_R)) {
+        status = s375_write_byte(pte1_address,
+                                (uint8)(pte1 | MMU_PTE_R));
+        if (status != SCPE_OK)
+            return status;
+    }
+
+    /* Second-level table: 128 entries spanning 64 KB. */
+    pte2_address = ((pte1 & 0x80000000u) >> 7) |
+                   (pte1 & 0x00fffe00u) |
+                   ((va & 0x0000fe00u) >> 7);
+
+    status = mmu_read_pte(pte2_address, &pte2);
+    if (status != SCPE_OK)
+        return status;
+
+    reason = 0;
+
+    if (!(pte2 & MMU_PTE_V))
+        reason |= 0x20u;
+
+    if (access > (pte2 & MMU_PTE_PL))
+        reason |= 0x08u;
+
+    if (reason)
+        return mmu_fault(va, user_space, write, reason);
+
+    if (!(pte2 & MMU_PTE_R) ||
+        (write && !(pte2 & MMU_PTE_M))) {
+
+        status = s375_write_byte(pte2_address,
+            (uint8)(pte2 | MMU_PTE_R |
+                    (write ? MMU_PTE_M : 0)));
+
+        if (status != SCPE_OK)
+            return status;
+    }
+
+    *physical = ((pte2 & 0x80000000u) >> 7) |
+                (pte2 & 0x00fffe00u) |
+                (va & 0x1ffu);
+
+    return SCPE_OK;
+}
+
+static t_stat cpu_bus_read(t_addr addr, uint8 *value)
+{
+    t_addr physical;
+    t_stat status = mmu_translate(addr, FALSE, &physical);
+
+    if (status != SCPE_OK)
+        return status;
+
+    status = cpu_phys_read(physical, value);
+
+    if (status != SCPE_OK)
+        sim_messagef(status,
+            "Bus read failed: VA=%08X PA=%08X PC=%08X\n",
+            (uint32)addr, (uint32)physical, cpu.pc);
+
+    return status;
+}
+
+static t_stat cpu_bus_write(t_addr addr, uint8 value)
+{
+    t_addr physical;
+    t_stat status = mmu_translate(addr, TRUE, &physical);
+
+    if (status != SCPE_OK)
+        return status;
+
+    status = cpu_phys_write(physical, value);
+
+    if (status != SCPE_OK)
+        sim_messagef(status,
+            "Bus write failed: VA=%08X PA=%08X PC=%08X data=%02X\n",
+            (uint32)addr, (uint32)physical, cpu.pc, value);
+
+    return status;
 }
 
 t_stat sim_instr(void)
@@ -168,6 +366,7 @@ t_stat sim_instr(void)
             cpu.pc < S375_ROM_BASE + S375_ROM_SIZE)
             cpu_bootmap = 0;
 
+        s375_clock_tick();
         --sim_interval;
     }
 }

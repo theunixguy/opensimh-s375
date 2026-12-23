@@ -270,3 +270,22 @@ The development configuration currently depends on provisional
 legacy peripheral address aliases, debugger-assisted selection
 of floppy drive 3, and experimental noncanonical ADDR handling.
 These require further hardware verification.
+
+### Original UNIX kernel initialization
+
+The unmodified Monitor 1.11 ROM and original rescue floppy
+successfully load and execute the RELEASE 4 SYMMETRIX kernel.
+
+Verified milestones include:
+
+- Original 4.2BSD UNIX #461 kernel banner.
+- NS32082 two-level virtual memory translation.
+- Memory sizing matching the original physical machine.
+- WD disk and SCSI controller discovery.
+- Swap initialization message.
+- Secondary DUART clock initialization.
+- Initial NS32081 floating-point conversion.
+- Execution reaching the UNIX idle WAIT instruction.
+
+Clock timing, SCSI transfers, floating-point support and
+MMU exception delivery remain incomplete.

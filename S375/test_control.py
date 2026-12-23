@@ -214,7 +214,7 @@ verify(output, {"PSR": "0020"})
 print("TBIT negative memory bit offset: PASS")
 
 
-# LMR MSR,2; SMR MSR,R0; attempt unsupported translation.
+# LMR MSR,2; SMR MSR,R0; enable supervisor translation.
 output = run(
     deposit(0x1000, bytes.fromhex(
         "1E 0B A5 00 00 00 02 "
@@ -236,14 +236,13 @@ output = run(
 verify(output, {
     "R0": "00000002",
     "MSR": "00000002",
-    "PC": "0000100A",
+    "PC": "00001011",
 })
 
-assert "Instruction or CPU feature not implemented" in output
-assert output.count("MSR:" + chr(9) + "00000002") == 2
+verify(output, {"MSR": "00020000"})
 
 print("LMR/SMR disabled MMU register access: PASS")
-print("Unsupported MMU translation rejected: PASS")
+print("Supervisor translation enable: PASS")
 
 
 output = run(

@@ -20,6 +20,8 @@ typedef struct {
     uint16 mod;
     uint32 cfg;
     uint32 msr;
+    uint32 eia;
+    uint32 ptb[2];
 } NS32016_STATE;
 
 typedef t_stat (*NS32016_READ)(t_addr, uint8 *);

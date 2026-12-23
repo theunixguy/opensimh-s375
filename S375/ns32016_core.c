@@ -535,6 +535,71 @@ static t_stat extended_instruction(NS32016_STATE *s,
         return status;
 
     word = lo | ((uint16)hi << 8);
+
+    /*
+     * Format 9: initial NS32081 floating-point support.
+     * MOVLF converts an IEEE binary64 immediate operand
+     * to an IEEE binary32 memory operand.
+     *
+     * Floating-point registers, exception handling and
+     * configurable rounding modes remain unimplemented.
+     */
+    if (prefix == 0x3e) {
+        t_uint64 raw = 0;
+        double source;
+        float destination;
+        uint32 converted;
+        uint8 byte;
+        unsigned i;
+
+        /* Require the configured FPU. */
+        if (!(s->cfg & 2u))
+            return STOP_NOCPU;
+
+        /* MOVLF, immediate source, unindexed destination. */
+        if (((word >> 3) & 7) != 2 ||
+            !(word & 4) ||
+            (word >> 11) != 20)
+            return STOP_NOCPU;
+
+        m[1].gen = (word >> 6) & 31;
+        m[1].size = 4;
+
+        /* FPU registers and indexed operands are not supported yet. */
+        if (m[1].gen < 8 ||
+            m[1].gen == 20 ||
+            m[1].gen >= 28)
+            return STOP_NOCPU;
+
+        if (sizeof(source) != 8 ||
+            sizeof(destination) != 4)
+            return STOP_NOCPU;
+
+        for (i = 0; i < 8; ++i) {
+            status = fetch(s, read_byte, &offset, &byte);
+            if (status != SCPE_OK)
+                return status;
+
+            raw = (raw << 8) | byte;
+        }
+
+        status = decode_operands(s, read_byte,
+                                 &offset, &m[1], 1);
+        if (status != SCPE_OK)
+            return status;
+
+        memcpy(&source, &raw, sizeof(source));
+        destination = (float)source;
+        memcpy(&converted, &destination, sizeof(converted));
+
+        status = operand_write(s, read_byte, write_byte,
+                               &m[1], TRUE, converted);
+        if (status != SCPE_OK)
+            return status;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
     operation = (word >> 2) & 15;
     size = (word & 3) + 1;
 
@@ -547,7 +612,9 @@ static t_stat extended_instruction(NS32016_STATE *s,
         unsigned mmureg = (word >> 7) & 15;
 
         if ((s->psr & PSR_U) || !(s->cfg & 4) ||
-            size != 4 || mmureg != 0xa)
+            size != 4 ||
+            (mmureg != 0xa && mmureg != 0xf &&
+             mmureg != 0xc && mmureg != 0xd))
             return STOP_NOCPU;
 
         if (operation != 2 && operation != 3)
@@ -565,16 +632,111 @@ static t_stat extended_instruction(NS32016_STATE *s,
             if (status != SCPE_OK)
                 return status;
 
-            /* Only the currently supported disabled-MMU states. */
-            if (a & ~2u)
-                return STOP_NOCPU;
+            if (mmureg == 0xc || mmureg == 0xd) {
+                s->ptb[mmureg - 0xc] = a & 0xfffffc00u;
+            } else if (mmureg == 0xf) {
+                /*
+                 * EIA writes invalidate a cached translation.
+                 * No translation cache is currently maintained.
+                 * The saved exception address is unaffected.
+                 */
+            } else {
+                /*
+                 * MMU control bits. Retain provisional reset-bit
+                 * readback until hardware behavior is validated.
+                 */
+                if (a & 2u)
+                    s->msr &= ~0x0000ff7du;
 
-            s->msr = a;
+                s->msr = (s->msr & ~0x03ff0002u) |
+                         (a & 0x03ff0002u);
+            }
         } else {
             status = operand_write(s, read_byte, write_byte,
-                                   &m[0], TRUE, s->msr);
+                                   &m[0], TRUE,
+                                   mmureg == 0xf ? s->eia :
+                                   mmureg == 0xc ? s->ptb[0] :
+                                   mmureg == 0xd ? s->ptb[1] :
+                                   s->msr);
             if (status != SCPE_OK)
                 return status;
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+    /*
+     * Format 5: SKPSi W.
+     * Scan forward while source elements match R4.
+     */
+    if (prefix == 0x0e && (word & 0xfffc) == 0x020c) {
+        unsigned i;
+        uint8 data;
+        uint32 element;
+
+        if (size == 3)
+            return STOP_NOCPU;
+
+        s->psr &= ~PSR_F;
+
+        while (s->r[0]) {
+            element = 0;
+
+            for (i = 0; i < size; ++i) {
+                status = read_byte(
+                    (s->r[1] + i) & ADDRESS_MASK, &data);
+
+                if (status != SCPE_OK)
+                    return status;
+
+                element |= (uint32)data << (i * 8);
+            }
+
+            if (element != (s->r[4] & mask_for(size))) {
+                s->psr |= PSR_F;
+                break;
+            }
+
+            --s->r[0];
+            s->r[1] += size;
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+    /* SKPSi W: scan forward while matching R4. */
+    if (prefix == 0x0e && (word & 0xfffc) == 0x020c) {
+        unsigned i;
+        uint8 data;
+        uint32 element;
+
+        if (size == 3)
+            return STOP_NOCPU;
+
+        s->psr &= ~PSR_F;
+
+        while (s->r[0]) {
+            element = 0;
+
+            for (i = 0; i < size; ++i) {
+                status = read_byte(
+                    (s->r[1] + i) & ADDRESS_MASK, &data);
+
+                if (status != SCPE_OK)
+                    return status;
+
+                element |= (uint32)data << (i * 8);
+            }
+
+            if (element != (s->r[4] & mask_for(size))) {
+                s->psr |= PSR_F;
+                break;
+            }
+
+            --s->r[0];
+            s->r[1] += size;
         }
 
         s->pc += offset;
@@ -651,6 +813,236 @@ static t_stat extended_instruction(NS32016_STATE *s,
 
     m[0].gen = word >> 11;
     m[1].gen = (word >> 6) & 31;
+
+    /* Format 8: CVTP and FFS. */
+    if (prefix == 0x6e) {
+        if (word & 4) {
+            unsigned bit;
+            unsigned limit = size * 8;
+
+            m[0].size = size;
+            m[1].size = 1;
+
+            status = decode_operands(s, read_byte, &offset, m, 2);
+            if (status != SCPE_OK)
+                return status;
+
+            status = operand_read(s, read_byte, &m[0], TRUE, &a);
+            if (status != SCPE_OK)
+                return status;
+
+            status = operand_read(s, read_byte, &m[1], FALSE, &b);
+            if (status != SCPE_OK)
+                return status;
+
+            bit = b & 0xff;
+
+            if (bit >= limit)
+                return STOP_NOCPU;
+
+            while (bit < limit && !(a & (1u << bit)))
+                ++bit;
+
+            if (bit == limit) {
+                s->psr |= PSR_F;
+                result = 0;
+            } else {
+                s->psr &= ~PSR_F;
+                result = bit;
+            }
+
+            status = operand_write(s, read_byte, write_byte,
+                                   &m[1], FALSE, result);
+            if (status != SCPE_OK)
+                return status;
+
+        } else {
+            unsigned reg = (word >> 3) & 7;
+            uint32 address;
+
+            if (size != 1)
+                return STOP_NOCPU;
+
+            m[0].size = m[1].size = 4;
+
+            status = decode_operands(s, read_byte, &offset, m, 2);
+            if (status != SCPE_OK)
+                return status;
+
+            status = effective_address(s, read_byte,
+                                       &m[0], &address);
+            if (status != SCPE_OK)
+                return status;
+
+            result = (address << 3) + s->r[reg];
+
+            status = operand_write(s, read_byte, write_byte,
+                                   &m[1], TRUE, result);
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+
+    /* Format 8: CVTP and FFSi. */
+    if (prefix == 0x6e) {
+        if (word & 4) {
+            /* FFS: search from the supplied byte-sized offset. */
+            unsigned bit;
+            unsigned limit = size * 8;
+
+            m[0].size = size;
+            m[1].size = 1;
+
+            status = decode_operands(s, read_byte, &offset, m, 2);
+            if (status != SCPE_OK)
+                return status;
+
+            status = operand_read(s, read_byte, &m[0], TRUE, &a);
+            if (status != SCPE_OK)
+                return status;
+
+            status = operand_read(s, read_byte, &m[1], FALSE, &b);
+            if (status != SCPE_OK)
+                return status;
+
+            bit = b & 0xff;
+
+            if (bit >= limit)
+                return STOP_NOCPU;
+
+            while (bit < limit && !(a & (1u << bit)))
+                ++bit;
+
+            if (bit == limit) {
+                s->psr |= PSR_F;
+                result = 0;
+            } else {
+                s->psr &= ~PSR_F;
+                result = bit;
+            }
+
+            status = operand_write(s, read_byte, write_byte,
+                                   &m[1], FALSE, result);
+            if (status != SCPE_OK)
+                return status;
+
+        } else {
+            /* CVTP: convert byte address to bit address. */
+            unsigned reg = (word >> 3) & 7;
+            uint32 address;
+
+            if (size != 1)
+                return STOP_NOCPU;
+
+            m[0].size = 4;
+            m[1].size = 4;
+
+            status = decode_operands(s, read_byte, &offset, m, 2);
+            if (status != SCPE_OK)
+                return status;
+
+            status = effective_address(s, read_byte,
+                                       &m[0], &address);
+            if (status != SCPE_OK)
+                return status;
+
+            result = (address << 3) + s->r[reg];
+
+            status = operand_write(s, read_byte, write_byte,
+                                   &m[1], TRUE, result);
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+
+    /* Format 8: CHECKi reg,bounds,src. */
+    if (prefix == 0xee) {
+        uint32 address;
+        uint32 upper = 0, lower = 0;
+        int32 upper_signed, lower_signed, index;
+        unsigned reg = (word >> 3) & 7;
+        unsigned i;
+        uint8 data;
+
+        if (word & 4)
+            return STOP_NOCPU;
+
+        m[0].size = 4;
+        m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = effective_address(s, read_byte, &m[0], &address);
+        if (status != SCPE_OK)
+            return status;
+
+        /* Bounds table: upper bound followed by lower bound. */
+        for (i = 0; i < size; ++i) {
+            status = read_byte((address + i) & ADDRESS_MASK,
+                               &data);
+            if (status != SCPE_OK)
+                return status;
+
+            upper |= (uint32)data << (i * 8);
+
+            status = read_byte((address + size + i) & ADDRESS_MASK,
+                               &data);
+            if (status != SCPE_OK)
+                return status;
+
+            lower |= (uint32)data << (i * 8);
+        }
+
+        status = operand_read(s, read_byte, &m[1], TRUE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        switch (size) {
+        case 1:
+            upper_signed = (int8)upper;
+            lower_signed = (int8)lower;
+            index = (int8)a;
+            break;
+
+        case 2:
+            upper_signed = (int16)upper;
+            lower_signed = (int16)lower;
+            index = (int16)a;
+            break;
+
+        case 4:
+            upper_signed = (int32)upper;
+            lower_signed = (int32)lower;
+            index = (int32)a;
+            break;
+
+        default:
+            return STOP_NOCPU;
+        }
+
+        if (index < lower_signed || index > upper_signed)
+            s->psr |= PSR_F;
+        else
+            s->psr &= ~PSR_F;
+
+        /* Normalize the index relative to the lower bound. */
+        s->r[reg] = ((uint32)index -
+                     (uint32)lower_signed) & mask_for(size);
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
 
     /* Format 6: unary integer operations. */
     if (prefix == 0x4e &&
@@ -1017,6 +1409,48 @@ static t_stat extended_instruction(NS32016_STATE *s,
     }
 
     /* Format 7: zero-extending and sign-extending moves. */
+    /* Format 7: insert a short bit field (INSS). */
+    if (prefix == 0xce && operation == 2) {
+        uint8 field;
+        unsigned bit_offset, bit_length;
+        uint32 mask;
+
+        m[0].size = size;
+        m[1].size = 4;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = fetch(s, read_byte, &offset, &field);
+        if (status != SCPE_OK)
+            return status;
+
+        bit_offset = field >> 5;
+        bit_length = (field & 31) + 1;
+
+        mask = (uint32)(
+            ((1ULL << bit_length) - 1ULL) << bit_offset);
+
+        status = operand_read(s, read_byte, &m[0], TRUE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        if (status != SCPE_OK)
+            return status;
+
+        result = (b & ~mask) | ((a << bit_offset) & mask);
+
+        status = operand_write(s, read_byte, write_byte,
+                               &m[1], FALSE, result);
+        if (status != SCPE_OK)
+            return status;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     /* Format 7: integer multiplication. */
     if (prefix == 0xce && operation == 8) {
         m[0].size = m[1].size = size;
@@ -1347,7 +1781,11 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         return SCPE_OK;
     }
 
-    if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e)
+    if (op == 0x3e)
+        return extended_instruction(s, read_byte, write_byte,
+                                    op, offset);
+
+    if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e || op == 0xee || op == 0x6e)
         return extended_instruction(s, read_byte, write_byte,
                                     op, offset);
 
@@ -1389,6 +1827,32 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             return SCPE_OK;
         }
 
+        /* Format 3: BISPSR, set processor status bits. */
+        if (operation == 7 && quick == 6) {
+            if (size != 1 && size != 2)
+                return STOP_NOCPU;
+
+            if (size == 2 && (s->psr & PSR_U))
+                return STOP_NOCPU;
+
+            m.gen = word >> 11;
+            m.size = size;
+
+            status = decode_operands(s, read_byte, &offset, &m, 1);
+            if (status != SCPE_OK)
+                return status;
+
+            status = operand_read(s, read_byte, &m, TRUE, &a);
+            if (status != SCPE_OK)
+                return status;
+
+            /* NS32016 implemented PSR bits. */
+            s->psr |= a & mask_for(size) & 0x0fe7u;
+
+            s->pc += offset;
+            return SCPE_OK;
+        }
+
         /* Format 3: indirect control transfers. */
         if (operation == 7 &&
             (quick == 0 || quick == 12 || quick == 14)) {
@@ -1398,7 +1862,7 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             m.gen = word >> 11;
             m.size = size;
 
-            if (quick != 14 && size != 4)
+            if (quick != 14 && (size != 4 && !(quick == 12 && size == 1 && getenv("S375_TEST_ADDR_SIZE") && strcmp(getenv("S375_TEST_ADDR_SIZE"), "1") == 0)))
                 return STOP_NOCPU;
 
             status = decode_operands(s, read_byte, &offset, &m, 1);
@@ -1714,7 +2178,24 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
                 m[1].size = 4;
             }
 
-            status = effective_address(s, read_byte, &m[0], &a);
+            /*
+             * Experimental NS32016 compatibility:
+             * the original Symmetric secondary bootstrap uses
+             * ADDR with an immediate source to push a monitor
+             * return address.
+             *
+             * Actual silicon behavior needs verification.
+             */
+            if (m[0].type == OP_IMM) {
+                const char *compat = getenv("S375_TEST_ADDR_SIZE");
+
+                if (!compat || strcmp(compat, "1") != 0)
+                    return STOP_NOCPU;
+
+                status = operand_read(s, read_byte, &m[0], TRUE, &a);
+            } else {
+                status = effective_address(s, read_byte, &m[0], &a);
+            }
             if (status != SCPE_OK)
                 return status;
 

@@ -9,8 +9,31 @@
 #include "sim_console.h"
 
 #define LANCE_BASE 0x900200u
+#define LANCE_CSR0_STOP 0x0004u
+
+/* Monitor 1.11 physical SCSI controller registers. */
+#define SCSI_BASE 0xfff000u
+#define SCSI_STATUS_REG  0x17u
+#define SCSI_COMMAND_REG 0x18u
+#define SCSI_DATA_REG    0x19u
+#define SCSI_ASR_INT     0x80u
+#define SCSI_OWNID_EAF   0x08u
+#define SCSI_CMD_RESET   0x00u
 /* Monitor 1.11 canonical console address. */
 #define DUART_BASE 0xfff200u
+
+/*
+ * Additional USART bank, identified by CP_Usart in the
+ * recovered Symmetric sources.
+ *
+ * Initial model implements only the control register accessed
+ * by the original Release 4 kernel during SCSI initialization.
+ */
+#define CP_USART_BASE    0xfffa00u
+#define CP_USART_CONTROL (CP_USART_BASE + 0x18u)
+
+static uint8 cp_usart_control;
+
 
 /*
  * Provisional compatibility alias used by historical
@@ -33,7 +56,130 @@ static t_addr duart_canonical_address(t_addr addr)
     return addr;
 }
 
+/*
+ * Secondary 2681 DUART system clock.
+ * Register programming verified against original kernel.
+ * Timing is provisional, not cycle accurate.
+ */
+#define CLOCK_BASE    0xfff600u
+#define CLOCK_CNT_INT 0x08u
+#define CLOCK_DIVIDER 16u
+
+static uint8 clock_acr;
+static uint8 clock_imr;
+static uint8 clock_isr;
+static uint16 clock_reload;
+static uint32 clock_counter;
+static unsigned clock_divider;
+static t_bool clock_running;
+
+void s375_clock_tick(void)
+{
+    if (!clock_running)
+        return;
+
+    if (++clock_divider < CLOCK_DIVIDER)
+        return;
+
+    clock_divider = 0;
+
+    if (clock_counter && --clock_counter == 0) {
+        clock_isr |= CLOCK_CNT_INT;
+        clock_running = FALSE;
+    }
+}
+
+t_bool s375_clock_irq_pending(void)
+{
+    return (clock_isr & clock_imr & CLOCK_CNT_INT) != 0;
+}
+
+static t_stat clock_read(t_addr addr, uint8 *value)
+{
+    switch (addr - CLOCK_BASE) {
+    case 0x0a:
+        *value = clock_isr;
+        break;
+
+    case 0x0c:
+        *value = (uint8)(clock_counter >> 8);
+        break;
+
+    case 0x0e:
+        *value = (uint8)clock_counter;
+        break;
+
+    case 0x1c:
+        clock_counter = clock_reload ?
+                        clock_reload : 65536u;
+        clock_divider = 0;
+        clock_running = TRUE;
+        *value = 0;
+        break;
+
+    case 0x1e:
+        clock_running = FALSE;
+        clock_isr &= ~CLOCK_CNT_INT;
+        *value = 0;
+        break;
+
+    default:
+        return STOP_HW;
+    }
+
+    return SCPE_OK;
+}
+
+static t_stat clock_write(t_addr addr, uint8 value)
+{
+    switch (addr - CLOCK_BASE) {
+    case 0x08:
+        clock_acr = value;
+        break;
+
+    case 0x0a:
+        clock_imr = value;
+        break;
+
+    case 0x0c:
+        clock_reload = (clock_reload & 0x00ffu) |
+                       ((uint16)value << 8);
+        break;
+
+    case 0x0e:
+        clock_reload = (clock_reload & 0xff00u) |
+                       value;
+        break;
+
+    default:
+        return STOP_HW;
+    }
+
+    return SCPE_OK;
+}
+
 static uint16 lance_rap;
+static uint16 lance_csr0;
+
+/*
+ * Preliminary WD33C93 indirect register interface.
+ * Commands complete synchronously for now.
+ * SCSI targets, DMA and external interrupt delivery
+ * are not yet implemented.
+ */
+static uint8 scsi_select;
+static uint8 scsi_regs[0x19];
+static uint8 scsi_aux;
+
+static void scsi_reset_command(void)
+{
+    memset(&scsi_regs[1], 0, sizeof(scsi_regs) - 1);
+
+    scsi_regs[SCSI_STATUS_REG] =
+        (scsi_regs[0] & SCSI_OWNID_EAF) ? 1 : 0;
+
+    scsi_aux = SCSI_ASR_INT;
+}
 static uint16 lance_csr3;
 
 static uint8 duart_regs[16];
@@ -254,7 +400,20 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
 
 void s375_io_reset(void)
 {
+    clock_acr = 0;
+    clock_imr = 0;
+    clock_isr = 0;
+    clock_reload = 0;
+    clock_counter = 0;
+    clock_divider = 0;
+    clock_running = FALSE;
+
     lance_rap = 0;
+    lance_csr0 = LANCE_CSR0_STOP;
+    scsi_select = 0;
+    scsi_aux = 0;
+    memset(scsi_regs, 0, sizeof(scsi_regs));
+    cp_usart_control = 0;
     lance_csr3 = 0;
     wd_controller_reset();
 
@@ -270,7 +429,12 @@ void s375_io_reset(void)
 
 int s375_io_mapped(t_addr addr)
 {
-    return (addr >= LANCE_BASE && addr < LANCE_BASE + 4) ||
+    if (addr >= CLOCK_BASE && addr < CLOCK_BASE + 32)
+        return TRUE;
+
+    return (addr == CP_USART_CONTROL) ||
+           (addr >= LANCE_BASE && addr < LANCE_BASE + 4) ||
+           (addr >= SCSI_BASE && addr < SCSI_BASE + 4) ||
            DUART_ADDRESS(addr) ||
            WD_ADDRESS(addr);
 }
@@ -278,6 +442,15 @@ int s375_io_mapped(t_addr addr)
 t_stat s375_io_read(t_addr addr, uint8 *value)
 {
     unsigned reg;
+
+    if (addr >= CLOCK_BASE && addr < CLOCK_BASE + 32)
+        return clock_read(addr, value);
+
+    if (addr == CP_USART_CONTROL) {
+        *value = cp_usart_control;
+        return SCPE_OK;
+    }
+
 
     if WD_ADDRESS(addr)
         return wd_port_read(addr, value);
@@ -288,12 +461,43 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
 
         if (offset >= 2)
             word = lance_rap;
+        else if (lance_rap == 0)
+            word = lance_csr0;
         else if (lance_rap == 3)
             word = lance_csr3;
         else
             return STOP_HW;
 
         *value = (uint8)(word >> ((offset & 1) * 8));
+        return SCPE_OK;
+    }
+
+    if (addr >= SCSI_BASE && addr < SCSI_BASE + 4) {
+        if (addr == SCSI_BASE) {
+            *value = scsi_aux;
+            return SCPE_OK;
+        }
+
+        if (addr != SCSI_BASE + 2)
+            return STOP_HW;
+
+        if (scsi_select <= SCSI_COMMAND_REG) {
+            *value = scsi_regs[scsi_select];
+
+            if (scsi_select == SCSI_STATUS_REG)
+                scsi_aux &= ~SCSI_ASR_INT;
+
+            if (scsi_select < SCSI_COMMAND_REG)
+                ++scsi_select;
+
+            return SCPE_OK;
+        }
+
+        if (scsi_select == SCSI_DATA_REG)
+            return STOP_HW;
+
+        /* Undefined indirect register. */
+        *value = 0xff;
         return SCPE_OK;
     }
 
@@ -346,6 +550,15 @@ t_stat s375_io_write(t_addr addr, uint8 value)
 {
     unsigned reg;
 
+    if (addr >= CLOCK_BASE && addr < CLOCK_BASE + 32)
+        return clock_write(addr, value);
+
+    if (addr == CP_USART_CONTROL) {
+        cp_usart_control = value;
+        return SCPE_OK;
+    }
+
+
     if WD_ADDRESS(addr)
         return wd_port_write(addr, value);
 
@@ -356,7 +569,19 @@ t_stat s375_io_write(t_addr addr, uint8 value)
 
         if (offset >= 2)
             word = &lance_rap;
-        else if (lance_rap == 3)
+        else if (lance_rap == 0) {
+            /*
+             * Support STOP only. INIT, START and transmit
+             * demand remain unimplemented.
+             */
+            if ((offset == 0 && value == LANCE_CSR0_STOP) ||
+                (offset == 1 && value == 0)) {
+                lance_csr0 = LANCE_CSR0_STOP;
+                return SCPE_OK;
+            }
+
+            return STOP_HW;
+        } else if (lance_rap == 3)
             word = &lance_csr3;
         else
             return STOP_HW;
@@ -365,6 +590,35 @@ t_stat s375_io_write(t_addr addr, uint8 value)
                 ((uint16)value << shift);
 
         return SCPE_OK;
+    }
+
+    if (addr >= SCSI_BASE && addr < SCSI_BASE + 4) {
+        if (addr == SCSI_BASE) {
+            scsi_select = value;
+            return SCPE_OK;
+        }
+
+        if (addr != SCSI_BASE + 2)
+            return STOP_HW;
+
+        if (scsi_select < SCSI_STATUS_REG) {
+            scsi_regs[scsi_select++] = value;
+            return SCPE_OK;
+        }
+
+        if (scsi_select == SCSI_COMMAND_REG) {
+            if (value == SCSI_CMD_RESET) {
+                scsi_reset_command();
+                return SCPE_OK;
+            }
+
+            sim_messagef(STOP_HW,
+                "Unimplemented WD33C93 command: %02X\\n",
+                value);
+            return STOP_HW;
+        }
+
+        return STOP_HW;
     }
 
     addr = duart_canonical_address(addr);
