@@ -55,6 +55,7 @@ REG cpu_reg[] = {
     { HRDATAD(PSR, cpu.psr, 16, "Processor status") },
     { HRDATAD(MOD, cpu.mod, 16, "Module register") },
     { HRDATAD(CFG, cpu.cfg, 32, "Configuration register") },
+    { HRDATAD(MSR, cpu.msr, 32, "MMU status register") },
     { HRDATAD(BOOTMAP, cpu_bootmap, 1, "Provisional boot ROM overlay") },
     { HRDATAD(IPL, cpu_ipl, 8, "Hardware diagnostic display") },
     { NULL }

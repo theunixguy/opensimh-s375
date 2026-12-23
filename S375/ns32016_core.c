@@ -538,6 +538,49 @@ static t_stat extended_instruction(NS32016_STATE *s,
     operation = (word >> 2) & 15;
     size = (word & 3) + 1;
 
+    /* Format 14: external NS32082 MMU register access.
+     *
+     * Initially support MSR access with translation disabled.
+     * Other MMU functions must not silently succeed.
+     */
+    if (prefix == 0x1e) {
+        unsigned mmureg = (word >> 7) & 15;
+
+        if ((s->psr & PSR_U) || !(s->cfg & 4) ||
+            size != 4 || mmureg != 0xa)
+            return STOP_NOCPU;
+
+        if (operation != 2 && operation != 3)
+            return STOP_NOCPU;
+
+        m[0].gen = word >> 11;
+        m[0].size = 4;
+
+        status = decode_operands(s, read_byte, &offset, m, 1);
+        if (status != SCPE_OK)
+            return status;
+
+        if (operation == 2) {
+            status = operand_read(s, read_byte, &m[0], TRUE, &a);
+            if (status != SCPE_OK)
+                return status;
+
+            /* Only the currently supported disabled-MMU states. */
+            if (a & ~2u)
+                return STOP_NOCPU;
+
+            s->msr = a;
+        } else {
+            status = operand_write(s, read_byte, write_byte,
+                                   &m[0], TRUE, s->msr);
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     /* Format 5: SETCFG, NS32016 configuration register. */
     if (prefix == 0x0e) {
         if (operation != 2 || (s->psr & PSR_U))
@@ -774,7 +817,7 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         return SCPE_OK;
     }
 
-    if (op == 0x0e || op == 0x4e || op == 0xce)
+    if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e)
         return extended_instruction(s, read_byte, write_byte,
                                     op, offset);
 
