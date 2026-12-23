@@ -936,6 +936,7 @@ static t_stat fp_instruction(NS32016_STATE *s,
 static t_stat extended_instruction(NS32016_STATE *s,
                                   NS32016_READ read_byte,
                                   NS32016_WRITE write_byte,
+                                  NS32016_VALIDATE validate,
                                   uint8 prefix, unsigned offset)
 {
     uint8 lo, hi;
@@ -970,6 +971,39 @@ static t_stat extended_instruction(NS32016_STATE *s,
      */
     if (prefix == 0x1e) {
         unsigned mmureg = (word >> 7) & 15;
+
+        /* RDVAL and WRVAL validate an effective user address. */
+        if (operation == 0 || operation == 1) {
+            uint32 address;
+            t_bool denied = FALSE;
+
+            if ((s->psr & PSR_U) || !(s->cfg & 4) || !validate)
+                return STOP_NOCPU;
+
+            m[0].gen = word >> 11;
+            m[0].size = 4;
+
+            status = decode_operands(s, read_byte, &offset, m, 1);
+            if (status != SCPE_OK)
+                return status;
+
+            status = effective_address(s, read_byte, &m[0], &address);
+            if (status != SCPE_OK)
+                return status;
+
+            status = validate(address, operation == 1, &denied);
+            if (status != SCPE_OK)
+                return status;
+
+            if (denied)
+                s->psr |= PSR_F;
+            else
+                s->psr &= ~PSR_F;
+
+            s->pc += offset;
+            return SCPE_OK;
+        }
+
 
         if ((s->psr & PSR_U) || !(s->cfg & 4) ||
             size != 4 ||
@@ -1941,7 +1975,7 @@ static t_stat module_read(NS32016_READ read_byte, uint32 address,
 }
 
 static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
-                      NS32016_WRITE write_byte)
+                      NS32016_WRITE write_byte, NS32016_VALIDATE validate)
 {
     unsigned offset = 0;
     uint8 op, byte;
@@ -2199,11 +2233,11 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
     }
 
     if (op == 0x3e || op == 0xbe)
-        return extended_instruction(s, read_byte, write_byte,
+        return extended_instruction(s, read_byte, write_byte, validate,
                                     op, offset);
 
     if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e || op == 0xee || op == 0x6e)
-        return extended_instruction(s, read_byte, write_byte,
+        return extended_instruction(s, read_byte, write_byte, validate,
                                     op, offset);
 
     if ((op & 3) == 2)
@@ -2764,10 +2798,10 @@ t_stat ns32016_abort(NS32016_STATE *s,
 }
 
 t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
-                    NS32016_WRITE write_byte)
+                    NS32016_WRITE write_byte, NS32016_VALIDATE validate)
 {
     NS32016_STATE next = *s;
-    t_stat status = execute(&next, read_byte, write_byte);
+    t_stat status = execute(&next, read_byte, write_byte, validate);
 
     if (status == SCPE_OK)
         *s = next;

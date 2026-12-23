@@ -233,17 +233,20 @@ static t_stat mmu_fault(uint32 va, t_bool user_space,
     return STOP_NOCPU;
 }
 
-static t_stat mmu_translate(t_addr address, t_bool write,
-                            t_addr *physical)
+static t_stat mmu_translate_access(t_addr address, t_bool write,
+                            t_bool user, t_addr *physical,
+                            t_bool *denied)
 {
     uint32 va = (uint32)address & 0x00ffffffu;
-    t_bool user = (cpu.psr & 0x0100u) != 0;
     t_bool user_space;
     uint32 access, ptb, pte1, pte2, reason;
     t_addr pte1_address, pte2_address;
     t_stat status;
 
     *physical = va;
+
+    if (denied)
+        *denied = FALSE;
 
     if (!(cpu.msr & (user ? MMU_TU : MMU_TS)))
         return SCPE_OK;
@@ -274,8 +277,14 @@ static t_stat mmu_translate(t_addr address, t_bool write,
     if (access > (pte1 & MMU_PTE_PL))
         reason |= 0x08u;
 
-    if (reason)
+    if (reason) {
+        if (denied && (pte1 & MMU_PTE_V)) {
+            *denied = TRUE;
+            return SCPE_OK;
+        }
+
         return mmu_fault(va, user_space, write, reason);
+    }
 
     if (!(pte1 & MMU_PTE_R)) {
         status = s375_write_byte(pte1_address,
@@ -301,8 +310,15 @@ static t_stat mmu_translate(t_addr address, t_bool write,
     if (access > (pte2 & MMU_PTE_PL))
         reason |= 0x08u;
 
-    if (reason)
+    if (reason) {
+        /* Reference NS32082 validation semantics. */
+        if (denied) {
+            *denied = (pte2 & MMU_PTE_V) != 0;
+            return SCPE_OK;
+        }
+
         return mmu_fault(va, user_space, write, reason);
+    }
 
     if (!(pte2 & MMU_PTE_R) ||
         (write && !(pte2 & MMU_PTE_M))) {
@@ -320,6 +336,22 @@ static t_stat mmu_translate(t_addr address, t_bool write,
                 (va & 0x1ffu);
 
     return SCPE_OK;
+}
+
+static t_stat mmu_translate(t_addr address, t_bool write,
+                            t_addr *physical)
+{
+    return mmu_translate_access(address, write,
+                    (cpu.psr & 0x0100u) != 0, physical, NULL);
+}
+
+static t_stat cpu_mmu_validate(uint32 address, t_bool write,
+                              t_bool *denied)
+{
+    t_addr physical;
+
+    return mmu_translate_access(address, write, TRUE,
+                                &physical, denied);
 }
 
 static t_stat cpu_bus_read(t_addr addr, uint8 *value)
@@ -406,7 +438,8 @@ t_stat sim_instr(void)
 
         cpu_mmu_fault_pending = FALSE;
 
-        status = ns32016_step(&cpu, cpu_bus_read, cpu_bus_write);
+        status = ns32016_step(&cpu, cpu_bus_read, cpu_bus_write,
+                             cpu_mmu_validate);
 
         if (status != SCPE_OK) {
             if (!cpu_mmu_fault_pending)
