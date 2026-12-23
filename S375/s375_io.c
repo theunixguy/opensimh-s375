@@ -9,7 +9,29 @@
 #include "sim_console.h"
 
 #define LANCE_BASE 0x900200u
+/* Monitor 1.11 canonical console address. */
 #define DUART_BASE 0xfff200u
+
+/*
+ * Provisional compatibility alias used by historical
+ * standalone bootstrap software.
+ *
+ * Exact physical address decoding remains unverified.
+ */
+#define DUART_LEGACY_BASE 0xa00000u
+
+#define DUART_ADDRESS(a) \
+    (((a) >= DUART_BASE && (a) < DUART_BASE + 32) || \
+     ((a) >= DUART_LEGACY_BASE && (a) < DUART_LEGACY_BASE + 32))
+
+static t_addr duart_canonical_address(t_addr addr)
+{
+    if (addr >= DUART_LEGACY_BASE &&
+        addr < DUART_LEGACY_BASE + 32)
+        return DUART_BASE + (addr - DUART_LEGACY_BASE);
+
+    return addr;
+}
 
 static uint16 lance_rap;
 static uint16 lance_csr3;
@@ -28,6 +50,12 @@ static uint8 duart_output;
  */
 
 #define WD_BASE 0xfffc00u
+
+/* Provisional legacy physical address used by wdboot.s. */
+#define WD_LEGACY_BASE 0xb00000u
+#define WD_ADDRESS(a) \
+    (((a) >= WD_BASE && (a) < WD_BASE + 16) || \
+     ((a) >= WD_LEGACY_BASE && (a) < WD_LEGACY_BASE + 16))
 #define WD_SECTOR_SIZE 1024u
 #define WD_IMAGE_SIZE (80u * 2u * 5u * WD_SECTOR_SIZE)
 
@@ -113,7 +141,7 @@ static t_bool wd_ready(void)
 
 static t_stat wd_port_read(t_addr addr, uint8 *value)
 {
-    unsigned reg = (addr - WD_BASE) / 2;
+    unsigned reg = (addr & 15u) / 2;
 
     if (addr & 1)
         return STOP_HW;
@@ -159,7 +187,7 @@ static t_stat wd_port_read(t_addr addr, uint8 *value)
 
 static t_stat wd_port_write(t_addr addr, uint8 value)
 {
-    unsigned reg = (addr - WD_BASE) / 2;
+    unsigned reg = (addr & 15u) / 2;
     unsigned cylinder, head, sector;
     unsigned long offset;
 
@@ -243,15 +271,15 @@ void s375_io_reset(void)
 int s375_io_mapped(t_addr addr)
 {
     return (addr >= LANCE_BASE && addr < LANCE_BASE + 4) ||
-           (addr >= DUART_BASE && addr < DUART_BASE + 32) ||
-           (addr >= WD_BASE && addr < WD_BASE + 16);
+           DUART_ADDRESS(addr) ||
+           WD_ADDRESS(addr);
 }
 
 t_stat s375_io_read(t_addr addr, uint8 *value)
 {
     unsigned reg;
 
-    if (addr >= WD_BASE && addr < WD_BASE + 16)
+    if WD_ADDRESS(addr)
         return wd_port_read(addr, value);
 
     if (addr >= LANCE_BASE && addr < LANCE_BASE + 4) {
@@ -268,6 +296,8 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
         *value = (uint8)(word >> ((offset & 1) * 8));
         return SCPE_OK;
     }
+
+    addr = duart_canonical_address(addr);
 
     if (addr < DUART_BASE || addr >= DUART_BASE + 32 ||
         (addr & 1))
@@ -316,7 +346,7 @@ t_stat s375_io_write(t_addr addr, uint8 value)
 {
     unsigned reg;
 
-    if (addr >= WD_BASE && addr < WD_BASE + 16)
+    if WD_ADDRESS(addr)
         return wd_port_write(addr, value);
 
     if (addr >= LANCE_BASE && addr < LANCE_BASE + 4) {
@@ -336,6 +366,8 @@ t_stat s375_io_write(t_addr addr, uint8 value)
 
         return SCPE_OK;
     }
+
+    addr = duart_canonical_address(addr);
 
     if (addr < DUART_BASE || addr >= DUART_BASE + 32 ||
         (addr & 1))

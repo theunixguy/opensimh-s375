@@ -245,3 +245,28 @@ executing the original bootstrap instructions.
 Current limitations include single-sector reads, no writes,
 no complete hard disk model, and temporary debugger-assisted
 selection of floppy drive 3.
+
+### Original UNIX secondary bootstrap
+
+On December 23, 2026, the simulator reproduced the original
+boot messages observed on Jeremiah Bogner's physical
+Symmetric 375 the previous day:
+
+    loading /boot
+    7784+1908+29890
+
+    Boot: /vmunix
+    151552+22528+63588
+
+The original Monitor 1.11 ROM and reconstructed rescue floppy
+were used without modification.
+
+This demonstrates execution of both original bootstrap stages
+and reproduction of the UNIX kernel loading values. Complete
+kernel payload verification, kernel entry and initialization
+remain outstanding.
+
+The development configuration currently depends on provisional
+legacy peripheral address aliases, debugger-assisted selection
+of floppy drive 3, and experimental noncanonical ADDR handling.
+These require further hardware verification.
