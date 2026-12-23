@@ -160,6 +160,9 @@ static t_stat cpu_phys_write(t_addr addr, uint8 value)
         if (cpu.msr & 0x00020000u)
             return SCPE_OK;
 
+        if (getenv("S375_QUIET"))
+            return SCPE_OK;
+
         return sim_messagef(SCPE_OK,
                             "S375 IPL display: %02X\n", value);
     }
@@ -221,7 +224,9 @@ static t_stat mmu_fault(uint32 va, t_bool user_space,
 
     cpu_mmu_fault_pending = TRUE;
 
-    if (cpu_mmu_fault_count++ < 16)
+    if (cpu_mmu_fault_count++ <
+        (getenv("S375_TRACE_ABORT") ? 128u : 16u) &&
+        (!getenv("S375_QUIET") || getenv("S375_TRACE_ABORT")))
         sim_messagef(SCPE_OK,
             "MMU abort: VA=%06X MSR=%08X EIA=%08X PC=%08X\n",
             va, cpu.msr, cpu.eia, cpu.pc);
@@ -417,6 +422,15 @@ static t_stat cpu_user_write(t_addr addr, uint8 value)
 t_stat sim_instr(void)
 {
     t_stat status;
+    struct {
+        uint32 pc, sp0, sp1, fp, msr;
+        uint16 psr, mod;
+        unsigned ipl;
+    } history[64];
+
+    unsigned history_index = 0;
+    unsigned history_count = 0;
+    t_bool trace_abort = getenv("S375_TRACE_ABORT") != NULL;
 
     for (;;) {
         if (sim_interval <= 0) {
@@ -438,19 +452,45 @@ t_stat sim_instr(void)
          * while its hardware priority remains raised.
          * Do not allow the clock to interrupt itself.
          */
-        if ((cpu.psr & 0x0800u) &&
-            (((cpu_ipl & 7u) < 6 && s375_clock_irq_pending()) ||
-             ((cpu_ipl & 7u) < 4 && s375_wd_irq_pending()))) {
+        status = s375_console_poll();
+        if (status != SCPE_OK)
+            return status;
 
-            status = ns32016_interrupt(&cpu,
-                        cpu_bus_read, cpu_bus_write,
-                s375_clock_irq_pending() ? 0x11 : 0x13);
+        if (cpu.psr & 0x0800u) {
+            uint8 vector = 0;
+            unsigned priority = cpu_ipl & 7u;
 
-            if (status != SCPE_OK)
-                return status;
+            if (priority < 6 && s375_clock_irq_pending())
+                vector = 0x11;
+            else if (priority < 4 && s375_wd_irq_pending())
+                vector = 0x13;
+            /*
+             * RELEASE 4 receive handler raises hardware IPL
+             * to 3 before re-enabling CPU interrupts.
+             */
+            else if (priority < 3 &&
+                     s375_console_rx_irq_pending())
+                vector = 0x16;
+            /*
+             * RELEASE 4's serial transmitter handler raises
+             * hardware IPL to 2 before enabling interrupts.
+             * Prevent recursive transmitter interrupt entry.
+             */
+            else if (priority < 2 &&
+                     s375_console_tx_irq_pending())
+                vector = 0x17;
 
-            --sim_interval;
-            continue;
+            if (vector) {
+                status = ns32016_interrupt(&cpu,
+                            cpu_bus_read, cpu_bus_write,
+                            vector);
+
+                if (status != SCPE_OK)
+                    return status;
+
+                --sim_interval;
+                continue;
+            }
         }
 
         /* Continue advancing device time while CPU is idle. */
@@ -460,6 +500,22 @@ t_stat sim_instr(void)
             continue;
         }
 
+        if (trace_abort) {
+            unsigned i = history_index++ & 63;
+
+            history[i].pc = cpu.pc;
+            history[i].sp0 = cpu.sp0;
+            history[i].sp1 = cpu.sp1;
+            history[i].fp = cpu.fp;
+            history[i].msr = cpu.msr;
+            history[i].psr = cpu.psr;
+            history[i].mod = cpu.mod;
+            history[i].ipl = cpu_ipl & 7;
+
+            if (history_count < 64)
+                ++history_count;
+        }
+
         cpu_mmu_fault_pending = FALSE;
 
         status = ns32016_step(&cpu, cpu_bus_read, cpu_bus_write,
@@ -467,8 +523,42 @@ t_stat sim_instr(void)
                              cpu_user_write);
 
         if (status != SCPE_OK) {
-            if (!cpu_mmu_fault_pending)
+            if (!cpu_mmu_fault_pending) {
+                if (status == STOP_NOCPU) {
+                    t_addr physical;
+                    uint32 saved_msr = cpu.msr;
+                    uint32 saved_eia = cpu.eia;
+                    unsigned i;
+                    uint8 byte;
+
+                    if (mmu_translate(cpu.pc, FALSE,
+                                      &physical) == SCPE_OK) {
+                        printf("Unsupported instruction: "
+                               "VA=%08X PA=%08X PSR=%04X bytes:",
+                               cpu.pc, (uint32)physical,
+                               cpu.psr);
+
+                        for (i = 0; i < 8 &&
+                             ((cpu.pc & 0x3ffu) + i) < 0x400u;
+                             ++i) {
+
+                            if (cpu_phys_read(physical + i,
+                                              &byte) != SCPE_OK)
+                                break;
+
+                            printf(" %02X", byte);
+                        }
+
+                        printf("\n");
+                    }
+
+                    cpu.msr = saved_msr;
+                    cpu.eia = saved_eia;
+                    cpu_mmu_fault_pending = FALSE;
+                }
+
                 return status;
+            }
 
             /*
              * Deliver the original faulting PC and preserved
@@ -479,9 +569,37 @@ t_stat sim_instr(void)
             status = ns32016_abort(&cpu,
                                    cpu_bus_read, cpu_bus_write);
 
-            if (status != SCPE_OK)
+            if (status != SCPE_OK) {
+                if (trace_abort) {
+                    unsigned j;
+
+                    printf("\nLast %u instructions before abort failure:\n",
+                           history_count);
+
+                    for (j = 0; j < history_count; ++j) {
+                        unsigned i =
+                            (history_index - history_count + j) & 63;
+
+                        printf("PC=%08X SP0=%08X SP1=%08X "
+                               "FP=%08X PSR=%04X MOD=%04X "
+                               "IPL=%u MSR=%08X\n",
+                               history[i].pc,
+                               history[i].sp0,
+                               history[i].sp1,
+                               history[i].fp,
+                               history[i].psr,
+                               history[i].mod,
+                               history[i].ipl,
+                               history[i].msr);
+                    }
+
+                    printf("Final EIA=%08X MSR=%08X\n",
+                           cpu.eia, cpu.msr);
+                }
+
                 return sim_messagef(status,
                     "Fault during MMU abort entry\n");
+            }
         }
 
         /*

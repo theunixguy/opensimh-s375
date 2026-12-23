@@ -959,6 +959,95 @@ static t_stat extended_instruction(NS32016_STATE *s,
 
     word = lo | ((uint16)hi << 8);
 
+    /*
+     * Format 5: MOVSi and SKPSi with string options.
+     *
+     * T: translate through the byte table at R3.
+     * B: transfer in descending address order.
+     * W: continue while matching R4.
+     * U: continue until matching R4.
+     */
+    if (prefix == 0x0e &&
+        (((word & 0xf87c) == 0 && (word & 0x0780)) ||
+         ((word & 0xf87c) == 0x000c))) {
+
+        t_bool skip = (word & 0x003c) == 0x000c;
+
+        unsigned width = (word & 3) + 1;
+        unsigned uw = (word >> 9) & 3;
+        t_bool translate = (word & 0x0080) != 0;
+        t_bool backward = (word & 0x0100) != 0;
+        uint32 element;
+        uint32 mask;
+        uint8 translated;
+        t_bool match;
+
+        if (width == 3 || uw == 2)
+            return STOP_NOCPU;
+
+        if (translate && width != 1)
+            return STOP_NOCPU;
+
+        mask = mask_for(width);
+
+        s->psr &= ~PSR_F;
+
+        while (s->r[0]) {
+            status = read_le(read_byte, s->r[1],
+                             width, &element);
+
+            if (status != SCPE_OK)
+                return status;
+
+            if (translate) {
+                status = read_byte(
+                    (s->r[3] + (uint8)element) & ADDRESS_MASK,
+                    &translated);
+
+                if (status != SCPE_OK)
+                    return status;
+
+                element = translated;
+            }
+
+            match = ((element ^ s->r[4]) & mask) == 0;
+
+            if ((uw == 1 && !match) ||
+                (uw == 3 && match)) {
+
+                s->psr |= PSR_F;
+                break;
+            }
+
+            /* SKPS scans without transferring data. */
+            if (!skip) {
+                status = write_le(write_byte, s->r[2],
+                                  width, element);
+
+                if (status != SCPE_OK)
+                    return status;
+            }
+
+            --s->r[0];
+
+            if (backward) {
+                s->r[1] -= width;
+
+                if (!skip)
+                    s->r[2] -= width;
+            } else {
+                s->r[1] += width;
+
+                if (!skip)
+                    s->r[2] += width;
+            }
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+
     if (prefix == 0x3e || prefix == 0xbe)
         return fp_instruction(s, read_byte, write_byte,
                               prefix, word, offset);
@@ -2615,9 +2704,10 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         operation = (word >> 2) & 15;
 
         if (operation != 0 && operation != 1 &&
-            operation != 2 && operation != 5 &&
-            operation != 6 && operation != 8 &&
-            operation != 9 && operation != 10 &&
+            operation != 2 && operation != 4 &&
+            operation != 5 && operation != 6 &&
+            operation != 8 && operation != 9 &&
+            operation != 10 && operation != 12 &&
             operation != 13 && operation != 14)
             return STOP_NOCPU;
 
@@ -2743,6 +2833,44 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             case 2:
                 result = b & ~a;
                 break;
+            case 4:
+            case 12:
+                /* ADDC and SUBC: propagate the incoming carry. */
+                {
+                    uint32 mask = mask_for(size);
+                    uint32 sign = 1u << (size * 8 - 1);
+                    uint32 carry_in = (s->psr & PSR_C) ? 1u : 0u;
+                    t_uint64 wide;
+
+                    a &= mask;
+                    b &= mask;
+
+                    s->psr &= ~(PSR_C | PSR_F);
+
+                    if (operation == 4) {
+                        /* ADDC: destination + source + carry. */
+                        wide = (t_uint64)b + a + carry_in;
+                        result = (uint32)wide & mask;
+
+                        if (wide > mask)
+                            s->psr |= PSR_C;
+
+                        if (~(a ^ b) & (b ^ result) & sign)
+                            s->psr |= PSR_F;
+                    } else {
+                        /* SUBC: destination - source - borrow. */
+                        wide = (t_uint64)a + carry_in;
+                        result = (b - a - carry_in) & mask;
+
+                        if ((t_uint64)b < wide)
+                            s->psr |= PSR_C;
+
+                        if ((a ^ b) & (b ^ result) & sign)
+                            s->psr |= PSR_F;
+                    }
+                }
+                break;
+
             case 6:
                 result = b | a;
                 break;

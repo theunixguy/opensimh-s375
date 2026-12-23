@@ -8,6 +8,12 @@
 #include "s375_io.h"
 #include "sim_console.h"
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #define LANCE_BASE 0x900200u
 #define LANCE_CSR0_STOP 0x0004u
 
@@ -189,6 +195,66 @@ static t_bool duart_rx_enabled;
 static t_bool duart_tx_enabled;
 static t_bool duart_timer_running;
 static uint8 duart_output;
+static uint8 duart_rx_fifo[3];
+static unsigned duart_rx_count;
+static unsigned duart_poll_divider;
+
+/*
+ * Symmetric S375 console interrupt wiring:
+ *
+ * OP4: channel A receiver ready
+ * OP6: channel A transmitter ready
+ *
+ * These dedicated outputs are independent of the IMR.
+ * Recovered rs2681reg.h and rs2681.c configure OPCR=0xf4.
+ */
+static t_bool duart_rx_ready(void)
+{
+    return duart_rx_enabled &&
+        ((duart_mr[0] & 0x40) ?
+         duart_rx_count == 3 : duart_rx_count != 0);
+}
+
+t_bool s375_console_rx_irq_pending(void)
+{
+    return (duart_regs[13] & 0x10) && duart_rx_ready();
+}
+
+t_bool s375_console_tx_irq_pending(void)
+{
+    return (duart_regs[13] & 0x40) && duart_tx_enabled;
+}
+
+t_stat s375_console_poll(void)
+{
+    t_stat c;
+
+    if (++duart_poll_divider < 1024)
+        return SCPE_OK;
+
+    duart_poll_divider = 0;
+
+    /* Leave redirected SIMH command streams untouched. */
+#ifdef _WIN32
+    if (!_isatty(_fileno(stdin)))
+#else
+    if (!isatty(fileno(stdin)))
+#endif
+        return SCPE_OK;
+
+    c = sim_poll_kbd();
+
+    if (c == SCPE_OK)
+        return SCPE_OK;
+
+    if (!(c & SCPE_KFLAG))
+        return c;
+
+    if (duart_rx_enabled && duart_rx_count < 3)
+        duart_rx_fifo[duart_rx_count++] = (uint8)c;
+
+    return SCPE_OK;
+}
 
 /*
  * WD1010-compatible floppy controller with explicit writable media.
@@ -492,6 +558,9 @@ void s375_io_reset(void)
     duart_tx_enabled = FALSE;
     duart_timer_running = FALSE;
     duart_output = 0;
+    duart_rx_count = 0;
+    duart_poll_divider = 0;
+    memset(duart_rx_fifo, 0, sizeof(duart_rx_fifo));
 }
 
 int s375_io_mapped(t_addr addr)
@@ -583,17 +652,26 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
         break;
 
     case 1:
-        /* Instantaneous transmitter; no receive input yet. */
         *value = duart_tx_enabled ? 0x0c : 0;
+        if (duart_rx_enabled && duart_rx_count)
+            *value |= 0x01;
+        if (duart_rx_count == 3)
+            *value |= 0x02;
         break;
 
     case 3:
         *value = 0;
+        if (duart_rx_count) {
+            *value = duart_rx_fifo[0];
+            --duart_rx_count;
+            memmove(duart_rx_fifo, duart_rx_fifo + 1,
+                    duart_rx_count);
+        }
         break;
 
     case 5:
-        /* No console modem or serial interrupts pending yet. */
-        *value = 0;
+        *value = (duart_tx_enabled ? 0x01 : 0) |
+                 (duart_rx_ready() ? 0x02 : 0);
         break;
 
     case 13:
@@ -728,6 +806,7 @@ t_stat s375_io_write(t_addr addr, uint8 value)
             break;
         case 0x20:
             duart_rx_enabled = FALSE;
+            duart_rx_count = 0;
             break;
         case 0x30:
             duart_tx_enabled = FALSE;
