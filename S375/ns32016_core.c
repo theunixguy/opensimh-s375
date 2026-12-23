@@ -642,6 +642,45 @@ static t_stat extended_instruction(NS32016_STATE *s,
         return SCPE_OK;
     }
 
+    /* Format 7: EXTS, short bit-field extraction. */
+    if (prefix == 0xce && operation == 3) {
+        uint8 imm;
+        unsigned length;
+        uint32 mask;
+
+        m[0].size = 4;
+        m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        if (m[0].type == OP_IMM)
+            return STOP_NOCPU;
+
+        status = fetch(s, read_byte, &offset, &imm);
+        if (status != SCPE_OK)
+            return status;
+
+        length = (imm & 31) + 1;
+        mask = length == 32 ? 0xffffffffu :
+                              (1u << length) - 1;
+
+        status = operand_read(s, read_byte, &m[0], FALSE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        result = (a >> (imm >> 5)) & mask;
+
+        status = operand_write(s, read_byte, write_byte,
+                               &m[1], TRUE, result);
+        if (status != SCPE_OK)
+            return status;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     /* Format 7: MOVZBD and MOVZWD. */
     if (prefix == 0xce && operation == 6 &&
         (size == 1 || size == 2)) {
@@ -762,7 +801,8 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             operation != 6 && operation != 7)
             return STOP_NOCPU;
 
-        if (operation == 7 && (quick != 4 || size != 4))
+        if (operation == 7 &&
+            !((quick == 4 && size == 4) || quick == 10))
             return STOP_NOCPU;
 
         m.gen = word >> 11;
@@ -857,6 +897,23 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             break;
 
         case 7:
+            /* Format 3: ADJSP. */
+            if (quick == 10) {
+                int32 adjustment;
+                uint32 *sp = (s->psr & PSR_S)
+                             ? &s->sp1 : &s->sp0;
+
+                status = operand_read(s, read_byte, &m, TRUE, &a);
+                if (status != SCPE_OK)
+                    return status;
+
+                adjustment = size == 1 ? (int8)a :
+                             size == 2 ? (int16)a : (int32)a;
+
+                *sp -= (uint32)adjustment;
+                break;
+            }
+
             status = effective_address(s, read_byte, &m, &a);
             if (status != SCPE_OK)
                 return status;
@@ -878,7 +935,7 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         if (operation != 0 && operation != 1 &&
             operation != 2 && operation != 5 &&
             operation != 6 && operation != 8 &&
-            operation != 9)
+            operation != 9 && operation != 13)
             return STOP_NOCPU;
 
         m[0].gen = word >> 11;
@@ -891,6 +948,50 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
         if (operation != 1 && m[1].type == OP_IMM)
             return STOP_NOCPU;
+
+        /* TBIT tests a bit in a register or memory bit string. */
+        if (operation == 13) {
+            int32 bit_offset;
+            int32 byte_offset;
+            unsigned bit;
+            uint8 data;
+
+            status = operand_read(s, read_byte, &m[0], TRUE, &a);
+            if (status != SCPE_OK)
+                return status;
+
+            bit_offset = size == 1 ? (int8)a :
+                         size == 2 ? (int16)a : (int32)a;
+
+            if (m[1].type == OP_REG) {
+                bit = (s->r[m[1].gen] >>
+                       ((uint32)bit_offset & 31)) & 1;
+            } else {
+                status = effective_address(s, read_byte, &m[1], &b);
+                if (status != SCPE_OK)
+                    return status;
+
+                byte_offset = bit_offset / 8;
+                if (bit_offset < 0 && bit_offset % 8)
+                    --byte_offset;
+
+                status = read_byte(
+                    (b + (uint32)byte_offset) & ADDRESS_MASK,
+                    &data);
+                if (status != SCPE_OK)
+                    return status;
+
+                bit = (data >> ((uint32)bit_offset & 7)) & 1;
+            }
+
+            if (bit)
+                s->psr |= PSR_F;
+            else
+                s->psr &= ~PSR_F;
+
+            s->pc += offset;
+            return SCPE_OK;
+        }
 
         /* ADDR calculates an address without reading its contents. */
         if (operation == 9) {

@@ -203,3 +203,20 @@ copies its module table into RAM, selects the cold-start
 path, and enters console initialization at 0x80122B.
 
 Peripheral emulation is the next development milestone.
+
+### First original firmware console output
+
+Monitor 1.11 successfully executes its startup routines,
+initializes the emulated console, transmits its original
+monitor banner, and advances the IPL diagnostic display to 4.
+
+This milestone includes:
+
+- NS32016 EXTS, ADJSP and TBIT instructions.
+- Preliminary SCN2681A polled serial output.
+- Minimal AM7990 LANCE register-selection and CSR3 support.
+- Regression tests verifying original ROM output and IPL 4.
+
+The peripheral models remain preliminary. Serial input,
+timer timing, interrupts, Ethernet packet processing,
+disk controllers and complete MMU operation remain outstanding.

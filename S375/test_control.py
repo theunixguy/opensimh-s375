@@ -136,4 +136,81 @@ verify(output, {
 })
 print("ADDR effective address and stack destination: PASS")
 
+
+# Short bit-field extraction, including full-width masks.
+output = run(
+    deposit(0x1000, bytes.fromhex(
+        "CE 4F 00 A1 CE 8F 00 1F"
+    )) +
+    [
+        "deposit r0 80000040",
+        "deposit pc 1000",
+        "step 2",
+        "examine r1",
+        "examine r2",
+    ]
+)
+
+verify(output, {
+    "R1": "00000002",
+    "R2": "80000040",
+})
+print("EXTSD bit-field extraction: PASS")
+
+# Positive and negative adjustments.
+output = run(
+    deposit(0x1000, bytes.fromhex(
+        "7C A5 04 7C A5 FC"
+    )) +
+    [
+        "deposit sp0 900",
+        "deposit pc 1000",
+        "step 1",
+        "examine sp0",
+        "step 1",
+        "examine sp0",
+    ]
+)
+
+verify(output, {"SP0": "000008FC"})
+verify(output, {"SP0": "00000900"})
+print("ADJSP signed stack adjustments: PASS")
+
+# Register bit-string tests.
+output = run(
+    deposit(0x1000, bytes.fromhex(
+        "B4 A0 1F B4 A0 00"
+    )) +
+    [
+        "deposit r2 80000040",
+        "deposit psr 41",
+        "deposit pc 1000",
+        "step 1",
+        "examine psr",
+        "step 1",
+        "examine psr",
+    ]
+)
+
+verify(output, {"PSR": "0061"})
+verify(output, {"PSR": "0041"})
+print("TBIT register bit testing: PASS")
+
+# Signed memory bit offset: -1 refers to bit 7
+# of the preceding byte.
+output = run(
+    deposit(0x1000, bytes.fromhex(
+        "74 A5 FF 86 00"
+    )) +
+    [
+        "deposit 5FF 80",
+        "deposit pc 1000",
+        "step 1",
+        "examine psr",
+    ]
+)
+
+verify(output, {"PSR": "0020"})
+print("TBIT negative memory bit offset: PASS")
+
 print("ALL CONTROL TESTS PASSED")

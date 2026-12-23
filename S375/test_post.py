@@ -171,4 +171,25 @@ if len(sys.argv) > 1:
     print("Original Monitor 1.11 console initialization reached: PASS")
 
 
+if len(sys.argv) > 1:
+    output = run([
+        f"load -r {rom}",
+        "break 8002FE",
+        "boot cpu",
+        "examine pc",
+        "step 1",
+        "examine ipl",
+    ])
+
+    assert "Symmetric 32000 Monitor (1.11)" in output, output
+    assert "(autoloading /vmunix, press RESET to halt)" in output, output
+
+    verify(output, {
+        "PC": "008002FE",
+        "IPL": "04",
+    })
+
+    print("Original ROM console banner: PASS")
+    print("Original ROM IPL stage 4: PASS")
+
 print("ALL POST TESTS PASSED")

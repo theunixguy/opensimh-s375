@@ -3,6 +3,7 @@
 
 #include "s375_defs.h"
 #include "ns32016_core.h"
+#include "s375_io.h"
 
 static NS32016_STATE cpu;
 static uint32 cpu_bootmap;
@@ -81,6 +82,7 @@ static t_stat cpu_reset(DEVICE *dptr)
     memset(&cpu, 0, sizeof(cpu));
     cpu_bootmap = 0;
     cpu_ipl = 0;
+    s375_io_reset();
     return SCPE_OK;
 }
 
@@ -111,6 +113,9 @@ static t_stat cpu_bus_read(t_addr addr, uint8 *value)
     if (cpu_bootmap && addr < S375_ROM_SIZE)
         return s375_read_byte(S375_ROM_BASE + addr, value);
 
+    if (s375_io_mapped(addr))
+        return s375_io_read(addr, value);
+
     return s375_read_byte(addr, value);
 }
 
@@ -128,6 +133,9 @@ static t_stat cpu_bus_write(t_addr addr, uint8 value)
 
     if (cpu_bootmap && addr < S375_ROM_SIZE)
         return SCPE_RO;
+
+    if (s375_io_mapped(addr))
+        return s375_io_write(addr, value);
 
     return s375_write_byte(addr, value);
 }
