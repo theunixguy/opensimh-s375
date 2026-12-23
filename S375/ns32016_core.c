@@ -21,6 +21,8 @@
 #define PSR_N 0x0080u
 #define PSR_U 0x0100u
 #define PSR_S 0x0200u
+#define PSR_P 0x0400u
+#define PSR_I 0x0800u
 #define PSR_MASK 0x0fe7u
 
 #define ADDRESS_MASK 0x00ffffffu
@@ -1610,6 +1612,63 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         return SCPE_OK;
     }
 
+    /* Format 1: suspend execution until interrupt. */
+    if (op == 0xb2) {
+        s->waiting = TRUE;
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+    /*
+     * Format 1: RETT and RETI.
+     * RETI board-level end-of-interrupt cycles remain
+     * provisional; the current timer source is level sensitive.
+     */
+    if (op == 0x42 || op == 0x52) {
+        uint32 *sp = stack_pointer(s);
+        uint32 return_pc, return_psr, return_mod, return_sb;
+        int32 adjustment = 0;
+
+        if (s->psr & PSR_U)
+            return STOP_NOCPU;
+
+        if (op == 0x42) {
+            status = displacement(s, read_byte,
+                                  &offset, &adjustment);
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        status = read_le(read_byte, *sp, 4, &return_pc);
+        if (status != SCPE_OK)
+            return status;
+
+        status = read_le(read_byte, *sp + 4, 2, &return_mod);
+        if (status != SCPE_OK)
+            return status;
+
+        status = read_le(read_byte, *sp + 6, 2, &return_psr);
+        if (status != SCPE_OK)
+            return status;
+
+        status = read_le(read_byte, return_mod, 4, &return_sb);
+        if (status != SCPE_OK)
+            return status;
+
+        *sp += 8;
+
+        s->mod = (uint16)return_mod;
+        s->sb = return_sb;
+        s->pc = return_pc;
+        s->psr = (uint16)return_psr & PSR_MASK;
+
+        /* RETT adjustment applies to the restored stack. */
+        if (op == 0x42)
+            *stack_pointer(s) += (uint32)adjustment;
+
+        return SCPE_OK;
+    }
+
     /* Format 1: inter-module procedure call and return. */
     if (op == 0x22 || op == 0x32) {
         OPERAND stack = { 0 };
@@ -2256,6 +2315,68 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
     s->pc += offset;
     return SCPE_OK;
+}
+
+/*
+ * External maskable interrupt entry.
+ *
+ * The board supplies the acknowledged interrupt vector.
+ * Stack and descriptor accesses occur in supervisor mode.
+ */
+t_stat ns32016_interrupt(NS32016_STATE *s,
+                        NS32016_READ read_byte,
+                        NS32016_WRITE write_byte,
+                        uint8 vector)
+{
+    NS32016_STATE saved = *s;
+    uint32 desc, mod, sb, pc;
+    t_stat status;
+
+    if (!(s->psr & PSR_I))
+        return SCPE_OK;
+
+    s->psr &= ~(PSR_I | PSR_P | PSR_S |
+                PSR_U | PSR_T);
+
+    s->sp0 -= 4;
+    status = write_le(write_byte, s->sp0, 4,
+                     ((uint32)saved.psr << 16) | saved.mod);
+    if (status != SCPE_OK)
+        goto failed;
+
+    s->sp0 -= 4;
+    status = write_le(write_byte, s->sp0, 4, saved.pc);
+    if (status != SCPE_OK)
+        goto failed;
+
+    if (!(s->cfg & 1u))
+        vector = 0;
+
+    status = read_le(read_byte,
+                     s->intbase + 4u * vector, 4, &desc);
+    if (status != SCPE_OK)
+        goto failed;
+
+    mod = desc & 0xffffu;
+
+    status = read_le(read_byte, mod, 4, &sb);
+    if (status != SCPE_OK)
+        goto failed;
+
+    status = read_le(read_byte, mod + 8, 4, &pc);
+    if (status != SCPE_OK)
+        goto failed;
+
+    s->mod = (uint16)mod;
+    s->sb = sb;
+    s->pc = pc + (desc >> 16);
+    s->waiting = FALSE;
+
+    return SCPE_OK;
+
+failed:
+    *s = saved;
+    return status;
 }
 
 t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,

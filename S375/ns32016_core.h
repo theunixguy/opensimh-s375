@@ -22,11 +22,17 @@ typedef struct {
     uint32 msr;
     uint32 eia;
     uint32 ptb[2];
+    uint32 waiting;
 } NS32016_STATE;
 
 typedef t_stat (*NS32016_READ)(t_addr, uint8 *);
 
 typedef t_stat (*NS32016_WRITE)(t_addr, uint8);
+
+t_stat ns32016_interrupt(NS32016_STATE *s,
+                        NS32016_READ read_byte,
+                        NS32016_WRITE write_byte,
+                        uint8 vector);
 
 t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
                     NS32016_WRITE write_byte);

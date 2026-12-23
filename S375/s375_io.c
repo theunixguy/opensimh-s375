@@ -207,6 +207,12 @@ static uint8 duart_output;
 
 static uint8 wd_regs[8];
 static uint8 wd_error;
+static t_bool wd_irq_pending;
+
+t_bool s375_wd_irq_pending(void)
+{
+    return wd_irq_pending;
+}
 static uint8 wd_sector_data[WD_SECTOR_SIZE];
 static unsigned wd_position;
 static unsigned wd_remaining;
@@ -220,6 +226,7 @@ static UNIT wd_unit[4] = {
 
 static void wd_controller_reset(void)
 {
+    wd_irq_pending = FALSE;
     memset(wd_regs, 0, sizeof(wd_regs));
     wd_error = 0;
     wd_position = 0;
@@ -310,6 +317,7 @@ static t_stat wd_port_read(t_addr addr, uint8 *value)
         break;
 
     case 7:
+        wd_irq_pending = FALSE;
         /* Other drive geometries are not implemented yet. */
         if (wd_drive() != 3)
             return STOP_HW;
@@ -347,6 +355,12 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
 
     if (reg != 7)
         return SCPE_OK;
+
+    /*
+     * Command completion is currently synchronous.
+     * Keep INTRQ asserted until the status register is read.
+     */
+    wd_irq_pending = TRUE;
 
     wd_remaining = 0;
     wd_position = 0;
@@ -521,6 +535,11 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
         break;
 
     case 3:
+        *value = 0;
+        break;
+
+    case 5:
+        /* No console modem or serial interrupts pending yet. */
         *value = 0;
         break;
 

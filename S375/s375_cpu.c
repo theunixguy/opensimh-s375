@@ -39,6 +39,7 @@ static t_stat cpu_deposit(t_value value, t_addr addr,
 
 REG cpu_reg[] = {
     { HRDATAD(PC, cpu.pc, 32, "Program counter") },
+    { HRDATAD(WAITING, cpu.waiting, 1, "CPU waiting for interrupt") },
     { HRDATAD(R0, cpu.r[0], 32, "General-purpose register 0") },
     { HRDATAD(R1, cpu.r[1], 32, "General-purpose register 1") },
     { HRDATAD(R2, cpu.r[2], 32, "General-purpose register 2") },
@@ -352,6 +353,38 @@ t_stat sim_instr(void)
 
         if (sim_brk_summ && sim_brk_test(cpu.pc, SWMASK('E')))
             return STOP_IBKPT;
+
+        /*
+         * The Symmetric timer is wired to interrupt vector 1.
+         * Hardware vectors occupy entries 16 through 31.
+         */
+        /*
+         * Clock interrupts execute at priority 6.
+         * The RELEASE 4 handler re-enables CPU interrupts
+         * while its hardware priority remains raised.
+         * Do not allow the clock to interrupt itself.
+         */
+        if ((cpu.psr & 0x0800u) &&
+            (((cpu_ipl & 7u) < 6 && s375_clock_irq_pending()) ||
+             ((cpu_ipl & 7u) < 4 && s375_wd_irq_pending()))) {
+
+            status = ns32016_interrupt(&cpu,
+                        cpu_bus_read, cpu_bus_write,
+                s375_clock_irq_pending() ? 0x11 : 0x13);
+
+            if (status != SCPE_OK)
+                return status;
+
+            --sim_interval;
+            continue;
+        }
+
+        /* Continue advancing device time while CPU is idle. */
+        if (cpu.waiting) {
+            s375_clock_tick();
+            --sim_interval;
+            continue;
+        }
 
         status = ns32016_step(&cpu, cpu_bus_read, cpu_bus_write);
         if (status != SCPE_OK)
