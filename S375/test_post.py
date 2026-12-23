@@ -116,6 +116,7 @@ if len(sys.argv) > 1:
         f"load -r {rom}",
         "deposit bootmap 1",
         "deposit pc 0",
+        "break 800104",
         "step 100000",
         "examine pc",
         "examine r1",
@@ -141,6 +142,33 @@ if len(sys.argv) > 1:
     for value in ("01", "02", "03"):
         assert f"S375 IPL display: {value}" in output
 
+    assert "Breakpoint" in output, output
     print("Original Monitor 1.11 RAM and stack POST: PASS")
+
+    output = run([
+        f"load -r {rom}",
+        "break 80122B",
+        "boot cpu",
+        "examine pc",
+        "examine sp0",
+        "examine ipl",
+        "examine 10-1F",
+    ])
+
+    verify(output, {
+        "PC": "0080122B",
+        "SP0": "007FDFFC",
+        "IPL": "03",
+    })
+
+    verify(output, {
+        f"{0x10+i:X}": f"{byte:02X}"
+        for i, byte in enumerate(rom.read_bytes()[0x10:0x20])
+    })
+
+    assert "Breakpoint" in output, output
+    print("Original ROM module table copied to RAM: PASS")
+    print("Original Monitor 1.11 console initialization reached: PASS")
+
 
 print("ALL POST TESTS PASSED")

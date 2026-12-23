@@ -589,6 +589,59 @@ static t_stat extended_instruction(NS32016_STATE *s,
         return SCPE_OK;
     }
 
+    /* Format 7: move multiple consecutive memory elements. */
+    if (prefix == 0xce && operation == 0) {
+        uint32 src, dst;
+        int32 length;
+        unsigned count, i, j;
+        uint8 data[4];
+
+        m[0].size = m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = effective_address(s, read_byte, &m[0], &src);
+        if (status != SCPE_OK)
+            return status;
+
+        status = effective_address(s, read_byte, &m[1], &dst);
+        if (status != SCPE_OK)
+            return status;
+
+        status = displacement(s, read_byte, &offset, &length);
+        if (status != SCPE_OK)
+            return status;
+
+        if (length < 0)
+            return STOP_NOCPU;
+
+        count = (uint32)length / size + 1;
+
+        for (i = 0; i < count; ++i) {
+            for (j = 0; j < size; ++j) {
+                status = read_byte((src + j) & ADDRESS_MASK,
+                                   &data[j]);
+                if (status != SCPE_OK)
+                    return status;
+            }
+
+            for (j = 0; j < size; ++j) {
+                status = write_byte((dst + j) & ADDRESS_MASK,
+                                    data[j]);
+                if (status != SCPE_OK)
+                    return status;
+            }
+
+            src += size;
+            dst += size;
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     /* Format 7: MOVZBD and MOVZWD. */
     if (prefix == 0xce && operation == 6 &&
         (size == 1 || size == 2)) {
@@ -645,6 +698,38 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         return SCPE_OK;
     }
 
+    /* Format 1: branch to subroutine and return. */
+    if (op == 0x02 || op == 0x12) {
+        OPERAND stack = { 0 };
+        int32 disp;
+        uint32 *sp = (s->psr & PSR_S) ? &s->sp1 : &s->sp0;
+
+        stack.type = OP_TOS;
+        stack.size = 4;
+
+        status = displacement(s, read_byte, &offset, &disp);
+        if (status != SCPE_OK)
+            return status;
+
+        if (op == 0x02) {
+            status = operand_write(s, read_byte, write_byte,
+                                   &stack, TRUE, s->pc + offset);
+            if (status != SCPE_OK)
+                return status;
+
+            s->pc += (uint32)disp;
+        } else {
+            status = operand_read(s, read_byte, &stack, TRUE, &a);
+            if (status != SCPE_OK)
+                return status;
+
+            *sp += (uint32)disp;
+            s->pc = a;
+        }
+
+        return SCPE_OK;
+    }
+
     if (op == 0xa2) {
         ++s->pc;
         return SCPE_OK;
@@ -673,7 +758,7 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         operation = (word >> 4) & 7;
 
         if (operation != 0 && operation != 1 &&
-            operation != 4 && operation != 5 &&
+            operation != 2 && operation != 4 && operation != 5 &&
             operation != 6 && operation != 7)
             return STOP_NOCPU;
 
@@ -725,6 +810,35 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             }
             break;
 
+        case 2:
+            /* SPR: store processor register. */
+            switch (quick) {
+            case 0x0: a = s->psr & 0xffu; break;
+            case 0x8: a = s->fp; break;
+            case 0x9:
+                a = (s->psr & PSR_S) ? s->sp1 : s->sp0;
+                break;
+            case 0xa: a = s->sb; break;
+            case 0xd:
+                if (s->psr & PSR_U)
+                    return STOP_NOCPU;
+                a = s->psr;
+                break;
+            case 0xe:
+                if (s->psr & PSR_U)
+                    return STOP_NOCPU;
+                a = s->intbase;
+                break;
+            case 0xf: a = s->mod; break;
+            default: return STOP_NOCPU;
+            }
+
+            status = operand_write(s, read_byte, write_byte,
+                                   &m, TRUE, a);
+            if (status != SCPE_OK)
+                return status;
+            break;
+
         case 5:
             status = operand_write(s, read_byte, write_byte,
                                    &m, TRUE, a);
@@ -763,7 +877,8 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
         if (operation != 0 && operation != 1 &&
             operation != 2 && operation != 5 &&
-            operation != 6 && operation != 8)
+            operation != 6 && operation != 8 &&
+            operation != 9)
             return STOP_NOCPU;
 
         m[0].gen = word >> 11;
@@ -776,6 +891,24 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
         if (operation != 1 && m[1].type == OP_IMM)
             return STOP_NOCPU;
+
+        /* ADDR calculates an address without reading its contents. */
+        if (operation == 9) {
+            if (size != 4)
+                return STOP_NOCPU;
+
+            status = effective_address(s, read_byte, &m[0], &a);
+            if (status != SCPE_OK)
+                return status;
+
+            status = operand_write(s, read_byte, write_byte,
+                                   &m[1], TRUE, a);
+            if (status != SCPE_OK)
+                return status;
+
+            s->pc += offset;
+            return SCPE_OK;
+        }
 
         status = operand_read(s, read_byte, &m[0], TRUE, &a);
         if (status != SCPE_OK)

@@ -77,6 +77,7 @@ DEVICE cpu_dev = {
 
 static t_stat cpu_reset(DEVICE *dptr)
 {
+    sim_brk_types = sim_brk_dflt = SWMASK('E');
     memset(&cpu, 0, sizeof(cpu));
     cpu_bootmap = 0;
     cpu_ipl = 0;

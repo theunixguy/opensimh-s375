@@ -190,3 +190,16 @@ at an unimplemented MOVMD instruction.
 The reset overlay remains a provisional hardware model.
 Complete POST, MMU operation and serial console initialization
 have not yet been implemented.
+
+### Firmware execution and subroutine support
+
+Implemented MOVM, SPR, BSR, RET and ADDR instructions,
+with dedicated regression tests.
+
+Enabled SIMH execution breakpoints.
+
+Monitor 1.11 now successfully executes its initial POST,
+copies its module table into RAM, selects the cold-start
+path, and enters console initialization at 0x80122B.
+
+Peripheral emulation is the next development milestone.

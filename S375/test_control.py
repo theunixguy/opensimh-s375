@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""NS32016 block transfers, processor registers and subroutines."""
+
+import subprocess
+from pathlib import Path
+
+SIM = Path(__file__).resolve().parent.parent / "BIN/s375"
+
+def run(commands):
+    result = subprocess.run(
+        [str(SIM)],
+        input="\n".join(commands + ["exit", ""]),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return result.stdout
+
+def deposit(address, data):
+    return [
+        f"deposit {address+i:X} {byte:02X}"
+        for i, byte in enumerate(data)
+    ]
+
+def verify(output, expected):
+    for name, value in expected.items():
+        assert f"{name}:\t{value}" in output, (
+            name, value, output
+        )
+
+# MOVMD @0x500,@0x600,4
+data = bytes.fromhex(
+    "11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF 00"
+)
+
+output = run(
+    deposit(0x500, data) +
+    deposit(0x1000, bytes.fromhex("CE 43 AD 85 00 86 00 0C")) +
+    [
+        "deposit pc 1000",
+        "step 1",
+        "examine pc",
+        "examine 600-60F",
+    ]
+)
+
+verify(output, {"PC": "00001008"})
+verify(output, {
+    f"{0x600+i:X}": f"{byte:02X}"
+    for i, byte in enumerate(data)
+})
+print("MOVMD four-doubleword memory transfer: PASS")
+
+# Read both stack pointers using SPRD and PSR selection.
+output = run(
+    deposit(0x1000, bytes.fromhex(
+        "AF 04 ED A6 02 00 AF 0C ED A6 00 00"
+    )) +
+    [
+        "deposit sp0 900",
+        "deposit sp1 A00",
+        "deposit pc 1000",
+        "step 4",
+        "examine pc",
+        "examine r0",
+        "examine r1",
+        "examine psr",
+    ]
+)
+
+verify(output, {
+    "PC": "0000100C",
+    "R0": "00000900",
+    "R1": "00000A00",
+    "PSR": "0000",
+})
+print("SPRD and alternate stack selection: PASS")
+
+# BSR to 0x1010, followed by RET 4.
+output = run(
+    deposit(0x1000, bytes.fromhex("02 10")) +
+    deposit(0x1010, bytes.fromhex("12 04")) +
+    [
+        "deposit sp0 900",
+        "deposit pc 1000",
+        "step 1",
+        "examine pc",
+        "examine sp0",
+        "examine 8FC-8FF",
+        "step 1",
+        "examine pc",
+        "examine sp0",
+    ]
+)
+
+verify(output, {
+    "8FC": "02",
+    "8FD": "10",
+    "8FE": "00",
+    "8FF": "00",
+})
+
+assert output.count("PC:\t00001010") == 1, output
+assert output.count("PC:\t00001002") == 1, output
+assert output.count("SP0:\t000008FC") == 1, output
+assert output.count("SP0:\t00000904") == 1, output
+
+print("BSR return address and RET stack adjustment: PASS")
+
+# ADDR @0x600,R2 followed by ADDR @0x600,TOS.
+output = run(
+    deposit(0x1000, bytes.fromhex(
+        "A7 A8 86 00 E7 AD 86 00"
+    )) +
+    [
+        "deposit 600 FF",
+        "deposit sp0 900",
+        "deposit pc 1000",
+        "step 2",
+        "examine pc",
+        "examine r2",
+        "examine sp0",
+        "examine 8FC-8FF",
+    ]
+)
+
+verify(output, {
+    "PC": "00001008",
+    "R2": "00000600",
+    "SP0": "000008FC",
+    "8FC": "00",
+    "8FD": "06",
+    "8FE": "00",
+    "8FF": "00",
+})
+print("ADDR effective address and stack destination: PASS")
+
+print("ALL CONTROL TESTS PASSED")
