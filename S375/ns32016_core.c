@@ -2681,17 +2681,24 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
  * The board supplies the acknowledged interrupt vector.
  * Stack and descriptor accesses occur in supervisor mode.
  */
-t_stat ns32016_interrupt(NS32016_STATE *s,
+static t_stat exception_entry(NS32016_STATE *s,
                         NS32016_READ read_byte,
                         NS32016_WRITE write_byte,
-                        uint8 vector)
+                        uint8 vector, t_bool hardware)
 {
     NS32016_STATE saved = *s;
     uint32 desc, mod, sb, pc;
     t_stat status;
 
-    if (!(s->psr & PSR_I))
+    /*
+     * Hardware interrupts respect PSR.I. Synchronous aborts
+     * must be delivered regardless of interrupt masking.
+     */
+    if (hardware && !(s->psr & PSR_I))
         return SCPE_OK;
+
+    if (!hardware)
+        saved.psr &= ~PSR_P;
 
     s->psr &= ~(PSR_I | PSR_P | PSR_S |
                 PSR_U | PSR_T);
@@ -2707,7 +2714,7 @@ t_stat ns32016_interrupt(NS32016_STATE *s,
     if (status != SCPE_OK)
         goto failed;
 
-    if (!(s->cfg & 1u))
+    if (hardware && !(s->cfg & 1u))
         vector = 0;
 
     status = read_le(read_byte,
@@ -2735,6 +2742,25 @@ t_stat ns32016_interrupt(NS32016_STATE *s,
 failed:
     *s = saved;
     return status;
+}
+
+
+t_stat ns32016_interrupt(NS32016_STATE *s,
+                        NS32016_READ read_byte,
+                        NS32016_WRITE write_byte,
+                        uint8 vector)
+{
+    return exception_entry(s, read_byte, write_byte,
+                           vector, TRUE);
+}
+
+t_stat ns32016_abort(NS32016_STATE *s,
+                    NS32016_READ read_byte,
+                    NS32016_WRITE write_byte)
+{
+    /* NS32016 architectural abort exception: vector 2. */
+    return exception_entry(s, read_byte, write_byte,
+                           2, FALSE);
 }
 
 t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,

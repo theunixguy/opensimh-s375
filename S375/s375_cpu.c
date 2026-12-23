@@ -8,6 +8,8 @@
 static NS32016_STATE cpu;
 static uint32 cpu_bootmap;
 static uint8 cpu_ipl;
+static t_bool cpu_mmu_fault_pending;
+static unsigned cpu_mmu_fault_count;
 
 static t_stat cpu_reset(DEVICE *dptr);
 static t_stat cpu_boot(int32 unit, DEVICE *dptr);
@@ -96,6 +98,8 @@ static t_stat cpu_reset(DEVICE *dptr)
     memset(&cpu, 0, sizeof(cpu));
     cpu_bootmap = 0;
     cpu_ipl = 0;
+    cpu_mmu_fault_pending = FALSE;
+    cpu_mmu_fault_count = 0;
     s375_io_reset();
     return SCPE_OK;
 }
@@ -215,13 +219,18 @@ static t_stat mmu_fault(uint32 va, t_bool user_space,
     cpu.msr &= ~0x00001d39u;
     cpu.msr |= 1u | reason | (write ? 0 : 0x100u);
 
+    cpu_mmu_fault_pending = TRUE;
+
+    if (cpu_mmu_fault_count++ < 16)
+        sim_messagef(SCPE_OK,
+            "MMU abort: VA=%06X MSR=%08X EIA=%08X PC=%08X\n",
+            va, cpu.msr, cpu.eia, cpu.pc);
+
     /*
-     * Stop with fault state preserved until exception delivery
-     * and restartable instructions have been implemented.
+     * Unwind the faulting instruction to sim_instr().
+     * Register changes are rolled back by ns32016_step().
      */
-    return sim_messagef(STOP_NOCPU,
-        "MMU fault: VA=%06X MSR=%08X EIA=%08X PC=%08X\n",
-        va, cpu.msr, cpu.eia, cpu.pc);
+    return STOP_NOCPU;
 }
 
 static t_stat mmu_translate(t_addr address, t_bool write,
@@ -395,9 +404,27 @@ t_stat sim_instr(void)
             continue;
         }
 
+        cpu_mmu_fault_pending = FALSE;
+
         status = ns32016_step(&cpu, cpu_bus_read, cpu_bus_write);
-        if (status != SCPE_OK)
-            return status;
+
+        if (status != SCPE_OK) {
+            if (!cpu_mmu_fault_pending)
+                return status;
+
+            /*
+             * Deliver the original faulting PC and preserved
+             * MMU fault registers to the kernel's abort handler.
+             */
+            cpu_mmu_fault_pending = FALSE;
+
+            status = ns32016_abort(&cpu,
+                                   cpu_bus_read, cpu_bus_write);
+
+            if (status != SCPE_OK)
+                return sim_messagef(status,
+                    "Fault during MMU abort entry\n");
+        }
 
         /*
          * Provisional board model: release the reset overlay
