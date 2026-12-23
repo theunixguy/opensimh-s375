@@ -172,3 +172,21 @@ The CPU preserves its register state on failed instructions.
 Memory writes that fail partway through a transfer are not yet
 transactional. Bus-cycle behavior and hardware exception
 semantics remain incomplete.
+
+### Initial power-on diagnostics
+
+Implemented and regression-tested:
+
+- Provisional reset-time ROM overlay and transition to normal memory mapping.
+- IPL diagnostic display register.
+- NS32016 SETCFG, MOVZBD, MOVZWD and rotation instructions.
+- Preservation of underlying RAM during ROM overlay.
+- Execution of original Monitor 1.11 RAM sizing and stack initialization.
+- Successful progression through IPL diagnostic stages 01, 02 and 03.
+
+Original firmware currently stops at address 0x800104,
+at an unimplemented MOVMD instruction.
+
+The reset overlay remains a provisional hardware model.
+Complete POST, MMU operation and serial console initialization
+have not yet been implemented.

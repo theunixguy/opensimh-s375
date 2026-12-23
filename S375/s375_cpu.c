@@ -5,8 +5,11 @@
 #include "ns32016_core.h"
 
 static NS32016_STATE cpu;
+static uint32 cpu_bootmap;
+static uint8 cpu_ipl;
 
 static t_stat cpu_reset(DEVICE *dptr);
+static t_stat cpu_boot(int32 unit, DEVICE *dptr);
 
 UNIT cpu_unit = {
     UDATA(NULL, UNIT_FIX | UNIT_BINK, S375_RAM_SIZE)
@@ -51,6 +54,8 @@ REG cpu_reg[] = {
     { HRDATAD(PSR, cpu.psr, 16, "Processor status") },
     { HRDATAD(MOD, cpu.mod, 16, "Module register") },
     { HRDATAD(CFG, cpu.cfg, 32, "Configuration register") },
+    { HRDATAD(BOOTMAP, cpu_bootmap, 1, "Provisional boot ROM overlay") },
+    { HRDATAD(IPL, cpu_ipl, 8, "Hardware diagnostic display") },
     { NULL }
 };
 
@@ -66,12 +71,34 @@ DEVICE cpu_dev = {
     .dwidth = 8,
     .examine = cpu_examine,
     .deposit = cpu_deposit,
-    .reset = cpu_reset
+    .reset = cpu_reset,
+    .boot = cpu_boot
 };
 
 static t_stat cpu_reset(DEVICE *dptr)
 {
     memset(&cpu, 0, sizeof(cpu));
+    cpu_bootmap = 0;
+    cpu_ipl = 0;
+    return SCPE_OK;
+}
+
+
+static t_stat cpu_boot(int32 unit, DEVICE *dptr)
+{
+    uint8 byte;
+    t_stat status;
+
+    if (unit != 0)
+        return SCPE_ARG;
+
+    status = s375_read_byte(S375_ROM_BASE, &byte);
+    if (status != SCPE_OK)
+        return status;
+
+    cpu_reset(dptr);
+    cpu_bootmap = 1;
+
     return SCPE_OK;
 }
 
@@ -80,13 +107,26 @@ static t_stat cpu_bus_read(t_addr addr, uint8 *value)
     if (addr == 0x7ffe00u || addr == 0xfffe00u)
         return STOP_HW;
 
+    if (cpu_bootmap && addr < S375_ROM_SIZE)
+        return s375_read_byte(S375_ROM_BASE + addr, value);
+
     return s375_read_byte(addr, value);
 }
 
 static t_stat cpu_bus_write(t_addr addr, uint8 value)
 {
-    if (addr == 0x7ffe00u || addr == 0xfffe00u)
+    if (addr == 0x7ffe00u && !cpu_bootmap)
         return STOP_HW;
+
+    if (addr == 0xfffe00u ||
+        (cpu_bootmap && addr == 0x7ffe00u)) {
+        cpu_ipl = value;
+        return sim_messagef(SCPE_OK,
+                            "S375 IPL display: %02X\n", value);
+    }
+
+    if (cpu_bootmap && addr < S375_ROM_SIZE)
+        return SCPE_RO;
 
     return s375_write_byte(addr, value);
 }
@@ -108,6 +148,15 @@ t_stat sim_instr(void)
         status = ns32016_step(&cpu, cpu_bus_read, cpu_bus_write);
         if (status != SCPE_OK)
             return status;
+
+        /*
+         * Provisional board model: release the reset overlay
+         * when execution transfers into the high monitor ROM.
+         */
+        if (cpu_bootmap &&
+            cpu.pc >= S375_ROM_BASE &&
+            cpu.pc < S375_ROM_BASE + S375_ROM_SIZE)
+            cpu_bootmap = 0;
 
         --sim_interval;
     }

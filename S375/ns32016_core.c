@@ -512,6 +512,109 @@ static t_stat lpr(NS32016_STATE *s, unsigned reg,
 }
 
 
+
+static t_stat extended_instruction(NS32016_STATE *s,
+                                  NS32016_READ read_byte,
+                                  NS32016_WRITE write_byte,
+                                  uint8 prefix, unsigned offset)
+{
+    uint8 lo, hi;
+    uint16 word;
+    unsigned size, operation;
+    unsigned bits, shift;
+    uint32 a, b, result;
+    OPERAND m[2] = { { 0 }, { 0 } };
+    t_stat status;
+
+    status = fetch(s, read_byte, &offset, &lo);
+    if (status != SCPE_OK)
+        return status;
+
+    status = fetch(s, read_byte, &offset, &hi);
+    if (status != SCPE_OK)
+        return status;
+
+    word = lo | ((uint16)hi << 8);
+    operation = (word >> 2) & 15;
+    size = (word & 3) + 1;
+
+    /* Format 5: SETCFG, NS32016 configuration register. */
+    if (prefix == 0x0e) {
+        if (operation != 2 || (s->psr & PSR_U))
+            return STOP_NOCPU;
+
+        s->cfg = (word >> 7) & 15;
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+    if (size == 3)
+        return STOP_NOCPU;
+
+    m[0].gen = word >> 11;
+    m[1].gen = (word >> 6) & 31;
+
+    /* Format 6: rotate byte, word or doubleword. */
+    if (prefix == 0x4e && operation == 0) {
+        m[0].size = 1;
+        m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[0], TRUE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        if (status != SCPE_OK)
+            return status;
+
+        bits = size * 8;
+        shift = a & (bits - 1);
+
+        if (shift)
+            result = ((b << shift) |
+                      (b >> (bits - shift))) & mask_for(size);
+        else
+            result = b;
+
+        status = operand_write(s, read_byte, write_byte,
+                               &m[1], FALSE, result);
+        if (status != SCPE_OK)
+            return status;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+    /* Format 7: MOVZBD and MOVZWD. */
+    if (prefix == 0xce && operation == 6 &&
+        (size == 1 || size == 2)) {
+        m[0].size = size;
+        m[1].size = 4;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[0], TRUE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_write(s, read_byte, write_byte,
+                               &m[1], TRUE, a);
+        if (status != SCPE_OK)
+            return status;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+    return STOP_NOCPU;
+}
+
 static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
                       NS32016_WRITE write_byte)
 {
@@ -546,6 +649,10 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         ++s->pc;
         return SCPE_OK;
     }
+
+    if (op == 0x0e || op == 0x4e || op == 0xce)
+        return extended_instruction(s, read_byte, write_byte,
+                                    op, offset);
 
     if ((op & 3) == 2)
         return STOP_NOCPU;
