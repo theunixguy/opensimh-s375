@@ -597,6 +597,58 @@ static t_stat extended_instruction(NS32016_STATE *s,
     m[0].gen = word >> 11;
     m[1].gen = (word >> 6) & 31;
 
+    /* Format 6: arithmetic shift. */
+    if (prefix == 0x4e && operation == 1) {
+        int32 count;
+        uint32 mask;
+        t_bool negative;
+
+        m[0].size = 1;
+        m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[0], TRUE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        if (status != SCPE_OK)
+            return status;
+
+        count = (int8)a;
+        bits = size * 8;
+        mask = mask_for(size);
+        b &= mask;
+
+        negative = (b & (1u << (bits - 1))) != 0;
+
+        if (count < 0) {
+            shift = (unsigned)-count;
+
+            if (shift >= bits)
+                result = negative ? mask : 0;
+            else {
+                result = b >> shift;
+                if (negative)
+                    result |= mask ^ (mask >> shift);
+            }
+        } else {
+            shift = (unsigned)count;
+            result = shift >= bits ? 0 : (b << shift) & mask;
+        }
+
+        status = operand_write(s, read_byte, write_byte,
+                               &m[1], FALSE, result);
+        if (status != SCPE_OK)
+            return status;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     /* Format 6: rotate byte, word or doubleword. */
     if (prefix == 0x4e && operation == 0) {
         m[0].size = 1;

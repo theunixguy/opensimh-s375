@@ -22,10 +22,213 @@ static t_bool duart_tx_enabled;
 static t_bool duart_timer_running;
 static uint8 duart_output;
 
+/*
+ * Initial WD1010-compatible read-only floppy controller.
+ * Drive 3: 80 cylinders, 2 heads, 5 sectors, 1024 bytes.
+ */
+
+#define WD_BASE 0xfffc00u
+#define WD_SECTOR_SIZE 1024u
+#define WD_IMAGE_SIZE (80u * 2u * 5u * WD_SECTOR_SIZE)
+
+static uint8 wd_regs[8];
+static uint8 wd_error;
+static uint8 wd_sector_data[WD_SECTOR_SIZE];
+static unsigned wd_position;
+static unsigned wd_remaining;
+
+static UNIT wd_unit[4] = {
+    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_IMAGE_SIZE) },
+    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_IMAGE_SIZE) },
+    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_IMAGE_SIZE) },
+    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_IMAGE_SIZE) }
+};
+
+static void wd_controller_reset(void)
+{
+    memset(wd_regs, 0, sizeof(wd_regs));
+    wd_error = 0;
+    wd_position = 0;
+    wd_remaining = 0;
+}
+
+static t_stat wd_reset(DEVICE *dptr)
+{
+    wd_controller_reset();
+    return SCPE_OK;
+}
+
+static t_stat wd_attach(UNIT *uptr, CONST char *cptr)
+{
+    int32 saved_switches = sim_switches;
+    t_stat status;
+
+    if (uptr != &wd_unit[3])
+        return SCPE_ARG;
+
+    /* Historical media must never be modified. */
+    sim_switches |= SWMASK('R');
+    status = attach_unit(uptr, cptr);
+    sim_switches = saved_switches;
+
+    if (status != SCPE_OK)
+        return status;
+
+    if (fseek(uptr->fileref, 0, SEEK_END) != 0 ||
+        ftell(uptr->fileref) != WD_IMAGE_SIZE ||
+        fseek(uptr->fileref, 0, SEEK_SET) != 0) {
+        detach_unit(uptr);
+        return SCPE_ARG;
+    }
+
+    wd_controller_reset();
+    return SCPE_OK;
+}
+
+DEVICE wd_dev = {
+    .name = "WD",
+    .units = wd_unit,
+    .numunits = 4,
+    .aradix = 16,
+    .awidth = 20,
+    .aincr = 1,
+    .dradix = 16,
+    .dwidth = 8,
+    .reset = wd_reset,
+    .attach = wd_attach,
+    .detach = detach_unit
+};
+
+static unsigned wd_drive(void)
+{
+    return (wd_regs[6] >> 3) & 3;
+}
+
+static t_bool wd_ready(void)
+{
+    return wd_drive() == 3 &&
+           (wd_unit[3].flags & UNIT_ATT) &&
+           wd_unit[3].fileref != NULL;
+}
+
+static t_stat wd_port_read(t_addr addr, uint8 *value)
+{
+    unsigned reg = (addr - WD_BASE) / 2;
+
+    if (addr & 1)
+        return STOP_HW;
+
+    switch (reg) {
+    case 0:
+        if (!wd_remaining)
+            return STOP_HW;
+
+        *value = wd_sector_data[wd_position++];
+        --wd_remaining;
+
+        if (!wd_remaining)
+            wd_regs[2] = 0;
+
+        break;
+
+    case 1:
+        *value = wd_error;
+        break;
+
+    case 7:
+        /* Other drive geometries are not implemented yet. */
+        if (wd_drive() != 3)
+            return STOP_HW;
+
+        *value = wd_ready() ? 0x50 : 0;
+
+        if (wd_error)
+            *value |= 0x01;
+        if (wd_remaining)
+            *value |= 0x08;
+
+        break;
+
+    default:
+        *value = wd_regs[reg];
+        break;
+    }
+
+    return SCPE_OK;
+}
+
+static t_stat wd_port_write(t_addr addr, uint8 value)
+{
+    unsigned reg = (addr - WD_BASE) / 2;
+    unsigned cylinder, head, sector;
+    unsigned long offset;
+
+    if (addr & 1)
+        return STOP_HW;
+
+    if (reg == 0)
+        return STOP_HW;
+
+    wd_regs[reg] = value;
+
+    if (reg != 7)
+        return SCPE_OK;
+
+    wd_remaining = 0;
+    wd_position = 0;
+    wd_error = 0;
+
+    if (!wd_ready()) {
+        wd_error = 0x04;
+        return SCPE_OK;
+    }
+
+    switch (value & 0xf0) {
+    case 0x10:
+        /* Restore to cylinder zero. */
+        wd_regs[4] = wd_regs[5] = 0;
+        return SCPE_OK;
+
+    case 0x20:
+        /* Initial model supports single-sector CRC reads. */
+        cylinder = wd_regs[4] | ((unsigned)wd_regs[5] << 8);
+        head = wd_regs[6] & 7;
+        sector = wd_regs[3];
+
+        if ((wd_regs[6] & 0xe0) != 0x40 ||
+            wd_regs[2] != 1 ||
+            cylinder >= 80 ||
+            head >= 2 ||
+            sector < 1 || sector > 5) {
+            wd_error = 0x10;
+            return SCPE_OK;
+        }
+
+        offset = ((cylinder * 2 + head) * 5 + sector - 1)
+                 * WD_SECTOR_SIZE;
+
+        if (fseek(wd_unit[3].fileref, offset, SEEK_SET) != 0 ||
+            fread(wd_sector_data, 1, WD_SECTOR_SIZE,
+                  wd_unit[3].fileref) != WD_SECTOR_SIZE) {
+            wd_error = 0x40;
+            return SCPE_OK;
+        }
+
+        wd_remaining = WD_SECTOR_SIZE;
+        return SCPE_OK;
+
+    default:
+        /* Reject writes, formatting and unknown commands. */
+        wd_error = 0x04;
+        return SCPE_OK;
+    }
+}
+
 void s375_io_reset(void)
 {
     lance_rap = 0;
     lance_csr3 = 0;
+    wd_controller_reset();
 
     memset(duart_regs, 0, sizeof(duart_regs));
     memset(duart_mr, 0, sizeof(duart_mr));
@@ -40,12 +243,16 @@ void s375_io_reset(void)
 int s375_io_mapped(t_addr addr)
 {
     return (addr >= LANCE_BASE && addr < LANCE_BASE + 4) ||
-           (addr >= DUART_BASE && addr < DUART_BASE + 32);
+           (addr >= DUART_BASE && addr < DUART_BASE + 32) ||
+           (addr >= WD_BASE && addr < WD_BASE + 16);
 }
 
 t_stat s375_io_read(t_addr addr, uint8 *value)
 {
     unsigned reg;
+
+    if (addr >= WD_BASE && addr < WD_BASE + 16)
+        return wd_port_read(addr, value);
 
     if (addr >= LANCE_BASE && addr < LANCE_BASE + 4) {
         unsigned offset = addr - LANCE_BASE;
@@ -108,6 +315,9 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
 t_stat s375_io_write(t_addr addr, uint8 value)
 {
     unsigned reg;
+
+    if (addr >= WD_BASE && addr < WD_BASE + 16)
+        return wd_port_write(addr, value);
 
     if (addr >= LANCE_BASE && addr < LANCE_BASE + 4) {
         unsigned offset = addr - LANCE_BASE;

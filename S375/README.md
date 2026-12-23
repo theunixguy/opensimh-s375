@@ -220,3 +220,28 @@ This milestone includes:
 The peripheral models remain preliminary. Serial input,
 timer timing, interrupts, Ethernet packet processing,
 disk controllers and complete MMU operation remain outstanding.
+
+### Original floppy bootstrap
+
+Implemented preliminary read-only WD1010-compatible floppy
+support through SIMH device WD3.
+
+Supported geometry:
+
+- 80 cylinders, two heads.
+- Five 1024-byte sectors per track.
+- 819200-byte raw sector images.
+
+Verified that the original Monitor 1.11 firmware reads the
+complete original boot sector through the emulated controller.
+
+All 1024 transferred bytes were independently compared against
+the reconstructed rescue floppy. The source image remained
+unchanged.
+
+Execution successfully transferred to address zero and began
+executing the original bootstrap instructions.
+
+Current limitations include single-sector reads, no writes,
+no complete hard disk model, and temporary debugger-assisted
+selection of floppy drive 3.

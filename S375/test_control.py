@@ -245,4 +245,36 @@ assert output.count("MSR:" + chr(9) + "00000002") == 2
 print("LMR/SMR disabled MMU register access: PASS")
 print("Unsupported MMU translation rejected: PASS")
 
+
+output = run(
+    deposit(0x1000, bytes.fromhex(
+        "4E 04 A0 03 "
+        "4E 47 A0 F8 "
+        "4E 85 A0 F0 "
+        "4E C7 A0 20"
+    )) +
+    [
+        "deposit r0 123456E1",
+        "deposit r1 80001234",
+        "deposit r2 12348000",
+        "deposit r3 FFFFFFFF",
+        "deposit pc 1000",
+        "step 4",
+        "examine r0",
+        "examine r1",
+        "examine r2",
+        "examine r3",
+    ]
+)
+
+verify(output, {
+    "R0": "12345608",
+    "R1": "FF800012",
+    "R2": "1234FFFF",
+    "R3": "00000000",
+})
+
+print("ASH byte, word and doubleword shifts: PASS")
+print("ASH signed right shift and oversized counts: PASS")
+
 print("ALL CONTROL TESTS PASSED")
