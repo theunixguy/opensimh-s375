@@ -3062,3 +3062,15 @@ ${BIN}frontpaneltest${EXE} : frontpanel/FrontPanelTest.c sim_sock.c sim_frontpan
 	${MKDIRBIN}
 	${CC} frontpanel/FrontPanelTest.c sim_sock.c sim_frontpanel.c ${CC_OUTSPEC} ${LDFLAGS} ${OS_CURSES_DEFS}
 
+
+# Symmetric 375 simulator
+S375D = ${SIMHD}/S375
+S375_SRC = ${S375D}/s375_cpu.c ${S375D}/s375_sys.c
+S375_OPT = -DUSE_INT64 -DUSE_ADDR64 -I ${S375D}
+
+.PHONY: s375
+s375 : ${BIN}s375${EXE}
+
+${BIN}s375${EXE} : ${S375_SRC} ${S375D}/s375_defs.h ${SIM}
+	${MKDIRBIN}
+	${CC} ${S375_SRC} ${SIM} ${S375_OPT} ${CC_OUTSPEC} ${LDFLAGS}

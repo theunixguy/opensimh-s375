@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: MIT */
+/* Symmetric 375 simulator: OpenSIMH system interface */
+
+#include "s375_defs.h"
+
+char sim_name[64] = "Symmetric 375";
+
+REG *sim_PC = &cpu_reg[0];
+
+int32 sim_emax = 1;
+
+DEVICE *sim_devices[] = {
+    &cpu_dev,
+    NULL
+};
+
+const char *sim_stop_messages[SCPE_BASE] = {
+    "Unknown error",
+    "CPU execution not yet implemented"
+};
+
+t_stat sim_load(FILE *ptr, CONST char *cptr,
+                CONST char *fnam, int flag)
+{
+    return SCPE_NOFNC;
+}
+
+t_stat fprint_sym(FILE *ofile, t_addr addr, t_value *val,
+                  UNIT *uptr, int32 sw)
+{
+    return SCPE_ARG;
+}
+
+t_stat parse_sym(CONST char *cptr, t_addr addr,
+                 UNIT *uptr, t_value *val, int32 sw)
+{
+    return SCPE_ARG;
+}
