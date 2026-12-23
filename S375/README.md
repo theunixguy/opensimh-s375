@@ -7,28 +7,30 @@ Part of the BitHistory.org Symmetric 375 preservation project.
 
 ## Development status
 
-Initial CPU instruction execution and physical memory subsystem.
+**As of December 23, 2026, the original Symmetrix UNIX operating
+system successfully boots and runs interactively under OpenSIMH.**
 
-Implemented:
-- OpenSIMH console integration.
-- Eight 32-bit general-purpose registers.
-- Program counter.
-- Placeholder CPU reset.
-- 8 MiB provisional RAM configuration.
-- 8 KiB read-only monitor ROM at physical address 0x800000.
-- Byte-addressable physical memory examination and deposit.
-- External ROM loading with exact image-size validation.
-- Nonexistent-memory handling.
-- Explicit stop for unimplemented instruction execution.
+Implemented and verified:
 
-Not yet implemented:
-- Remaining NS32000 instruction execution and disassembly.
-- Processor status and control registers.
-- Remaining physical address decoding and MMU.
-- Reset-time ROM mapping and hardware reset semantics.
-- Interrupt controller, timers and serial console.
-- WD1002 disk controller.
-- SCSI and Ethernet interfaces.
+- Original Monitor 1.11 firmware execution.
+- Original primary and secondary UNIX bootstrap execution.
+- Original 1987 RELEASE 4 SYMMETRIX kernel initialization.
+- NS32016 integer instruction execution and operand addressing.
+- NS32082 virtual memory translation and MMU abort exceptions.
+- Supervisor calls and user-space memory transfers.
+- Initial NS32081 floating-point arithmetic and context handling.
+- Hardware interrupts, priority handling, and WAIT.
+- Interactive serial console input and output.
+- WD1010-compatible floppy reads, writes, and interrupts.
+- Interactive UNIX root shell and external program execution.
+- Persistent filesystem writes across emulator restarts.
+
+Remaining development includes complete CPU instruction coverage,
+accurate timing, authentic monitor command entry, hard disk support,
+complete SCSI and Ethernet emulation, and multiuser UNIX validation.
+
+The historical development sections below document earlier stages
+of implementation and should be read in that context.
 
 ## Development goals
 
@@ -289,3 +291,56 @@ Verified milestones include:
 
 Clock timing, SCSI transfers, floating-point support and
 MMU exception delivery remain incomplete.
+
+### Interactive UNIX operation — December 23, 2026
+
+The original Monitor 1.11 firmware and reconstructed rescue floppy
+successfully boot RELEASE 4 SYMMETRIX to an interactive root shell.
+
+The historical kernel identifies itself as:
+
+    RELEASE 4 SYMMETRIX (copyr. 1986,87) Symmetric Computer Systems HW REV 4.96
+    4.2 BSD UNIX #461: Sun Jun 28 11:08:50 PDT 1987
+        bill@havoc:/usr/src/sys/S375REV3
+
+Verified interactive operation:
+
+    # echo "Hello"
+    Hello
+    # ls
+    bin          dev          lib          mnt          tmp
+    boot         etc          lost+found   stand        vmunix
+    # echo "Hello from OpenSIMH in 2026" > /tmp/hello
+    # cat /tmp/hello
+    Hello from OpenSIMH in 2026
+    # ls -l /tmp
+    total 1
+    -rw-rw-rw-  1 root           28 Jan 25 19:27 hello
+    #
+
+The file remained present after synchronizing the filesystem and
+restarting the emulator, confirming persistent filesystem writes.
+
+The canonical rescue floppy is the same logical sector image used
+to generate the HFE image successfully booted by Jeremiah Bogner
+on his original physical Symmetric 375 on December 22, 2026.
+
+The original ROM and canonical rescue floppy remain unchanged.
+Interactive write testing was conducted using a separate writable
+copy of the rescue image.
+
+Canonical rescue floppy SHA-256:
+
+    c9810b36fa8f2d2d7ac5d51573ff15170b82f85737375a5ebab2e132a2a4cb79
+
+Milestone commit: `a97ab6cb`
+
+Milestone tag: `s375-unix-shell-20261223`
+
+The current boot procedure still uses temporary debugger-assisted
+drive selection equivalent to the original monitor command
+`b2 0 3`. Authentic manual monitor booting remains outstanding.
+
+This milestone establishes functional interactive UNIX operation,
+including user-space program execution and persistent disk I/O.
+It does not represent complete hardware emulation.
