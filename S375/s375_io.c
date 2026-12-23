@@ -191,7 +191,7 @@ static t_bool duart_timer_running;
 static uint8 duart_output;
 
 /*
- * Initial WD1010-compatible read-only floppy controller.
+ * WD1010-compatible floppy controller with explicit writable media.
  * Drive 3: 80 cylinders, 2 heads, 5 sectors, 1024 bytes.
  */
 
@@ -216,6 +216,8 @@ t_bool s375_wd_irq_pending(void)
 static uint8 wd_sector_data[WD_SECTOR_SIZE];
 static unsigned wd_position;
 static unsigned wd_remaining;
+static t_bool wd_writing;
+static unsigned long wd_write_offset;
 
 static UNIT wd_unit[4] = {
     { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_IMAGE_SIZE) },
@@ -231,6 +233,8 @@ static void wd_controller_reset(void)
     wd_error = 0;
     wd_position = 0;
     wd_remaining = 0;
+    wd_writing = FALSE;
+    wd_write_offset = 0;
 }
 
 static t_stat wd_reset(DEVICE *dptr)
@@ -247,8 +251,18 @@ static t_stat wd_attach(UNIT *uptr, CONST char *cptr)
     if (uptr != &wd_unit[3])
         return SCPE_ARG;
 
-    /* Historical media must never be modified. */
-    sim_switches |= SWMASK('R');
+    /*
+     * Default to read-only attachment.
+     * Explicit -W permits a disposable writable working image.
+     */
+    if ((sim_switches & SWMASK('R')) &&
+        (sim_switches & SWMASK('W')))
+        return SCPE_ARG;
+
+    if (!(sim_switches & SWMASK('W')))
+        sim_switches |= SWMASK('R');
+
+    sim_switches &= ~SWMASK('W');
     status = attach_unit(uptr, cptr);
     sim_switches = saved_switches;
 
@@ -301,7 +315,7 @@ static t_stat wd_port_read(t_addr addr, uint8 *value)
 
     switch (reg) {
     case 0:
-        if (!wd_remaining)
+        if (!wd_remaining || wd_writing)
             return STOP_HW;
 
         *value = wd_sector_data[wd_position++];
@@ -348,8 +362,30 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
     if (addr & 1)
         return STOP_HW;
 
-    if (reg == 0)
-        return STOP_HW;
+    if (reg == 0) {
+        if (!wd_writing || !wd_remaining)
+            return STOP_HW;
+
+        wd_sector_data[wd_position++] = value;
+
+        if (--wd_remaining == 0) {
+            UNIT *uptr = &wd_unit[3];
+
+            wd_writing = FALSE;
+            wd_regs[2] = 0;
+
+            if (fseek(uptr->fileref, wd_write_offset, SEEK_SET) != 0 ||
+                fwrite(wd_sector_data, 1, WD_SECTOR_SIZE,
+                       uptr->fileref) != WD_SECTOR_SIZE ||
+                fflush(uptr->fileref) != 0)
+                wd_error = 0x04;
+
+            /* Writes complete only after all data is received. */
+            wd_irq_pending = TRUE;
+        }
+
+        return SCPE_OK;
+    }
 
     wd_regs[reg] = value;
 
@@ -364,6 +400,7 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
 
     wd_remaining = 0;
     wd_position = 0;
+    wd_writing = FALSE;
     wd_error = 0;
 
     if (!wd_ready()) {
@@ -378,7 +415,8 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
         return SCPE_OK;
 
     case 0x20:
-        /* Initial model supports single-sector CRC reads. */
+    case 0x30:
+        /* Single-sector transfers using the selected CHS address. */
         cylinder = wd_regs[4] | ((unsigned)wd_regs[5] << 8);
         head = wd_regs[6] & 7;
         sector = wd_regs[3];
@@ -395,6 +433,21 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
         offset = ((cylinder * 2 + head) * 5 + sector - 1)
                  * WD_SECTOR_SIZE;
 
+        if ((value & 0xf0) == 0x30) {
+            if (wd_unit[3].flags & UNIT_RO) {
+                wd_error = 0x04;
+                return SCPE_OK;
+            }
+
+            wd_write_offset = offset;
+            wd_writing = TRUE;
+            wd_remaining = WD_SECTOR_SIZE;
+
+            /* Assert DRQ; completion IRQ follows the data transfer. */
+            wd_irq_pending = FALSE;
+            return SCPE_OK;
+        }
+
         if (fseek(wd_unit[3].fileref, offset, SEEK_SET) != 0 ||
             fread(wd_sector_data, 1, WD_SECTOR_SIZE,
                   wd_unit[3].fileref) != WD_SECTOR_SIZE) {
@@ -406,7 +459,7 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
         return SCPE_OK;
 
     default:
-        /* Reject writes, formatting and unknown commands. */
+        /* Reject formatting and unknown commands. */
         wd_error = 0x04;
         return SCPE_OK;
     }
