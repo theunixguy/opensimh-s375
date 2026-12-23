@@ -11,6 +11,8 @@
 typedef struct {
     uint32 pc;
     uint32 r[8];
+    uint32 f[8];
+    uint32 fsr;
     uint32 sb;
     uint32 fp;
     uint32 sp0;

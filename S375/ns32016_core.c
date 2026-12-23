@@ -12,6 +12,7 @@
 
 #include "s375_defs.h"
 #include "ns32016_core.h"
+#include <math.h>
 
 #define PSR_C 0x0001u
 #define PSR_T 0x0002u
@@ -117,7 +118,7 @@ typedef struct {
     OPERAND_TYPE type;
     uint32 base;
     uint32 disp;
-    uint32 imm;
+    t_uint64 imm;
     t_bool scaled;
 } OPERAND;
 
@@ -515,6 +516,423 @@ static t_stat lpr(NS32016_STATE *s, unsigned reg,
 
 
 
+
+/*
+ * NS32081 floating-point execution.
+ *
+ * Floating-point registers share their storage between single
+ * and double precision. Memory operands are little-endian;
+ * immediate operands are decoded in instruction byte order.
+ *
+ * Uses host IEEE arithmetic for ordinary finite values.
+ * FSR-controlled rounding and architectural FPU exceptions
+ * remain unsupported.
+ */
+
+static t_stat fp_read(NS32016_STATE *s,
+                      NS32016_READ read_byte,
+                      OPERAND *o, t_bool pop,
+                      t_uint64 *value)
+{
+    uint32 address;
+    unsigned i;
+    uint8 byte;
+    t_stat status;
+
+    if (o->type == OP_IMM) {
+        *value = o->imm;
+        return SCPE_OK;
+    }
+
+    if (o->type == OP_REG) {
+        *value = s->f[o->gen];
+
+        if (o->size == 8)
+            *value |= (t_uint64)s->f[o->gen ^ 1] << 32;
+
+        return SCPE_OK;
+    }
+
+    status = effective_address(s, read_byte, o, &address);
+    if (status != SCPE_OK)
+        return status;
+
+    *value = 0;
+
+    for (i = 0; i < o->size; ++i) {
+        status = read_byte((address + i) & ADDRESS_MASK, &byte);
+        if (status != SCPE_OK)
+            return status;
+
+        *value |= (t_uint64)byte << (i * 8);
+    }
+
+    if (o->type == OP_TOS && pop)
+        *stack_pointer(s) += o->size;
+
+    return SCPE_OK;
+}
+
+static t_stat fp_write(NS32016_STATE *s,
+                       NS32016_READ read_byte,
+                       NS32016_WRITE write_byte,
+                       OPERAND *o, t_bool push,
+                       t_uint64 value)
+{
+    uint32 address;
+    unsigned i;
+    t_stat status;
+
+    if (o->type == OP_IMM)
+        return STOP_NOCPU;
+
+    if (o->type == OP_REG) {
+        s->f[o->gen] = (uint32)value;
+
+        if (o->size == 8)
+            s->f[o->gen ^ 1] = (uint32)(value >> 32);
+
+        return SCPE_OK;
+    }
+
+    if (o->type == OP_TOS && push)
+        *stack_pointer(s) -= o->size;
+
+    status = effective_address(s, read_byte, o, &address);
+    if (status != SCPE_OK)
+        return status;
+
+    for (i = 0; i < o->size; ++i) {
+        status = write_byte((address + i) & ADDRESS_MASK,
+                            (uint8)(value >> (8 * i)));
+        if (status != SCPE_OK)
+            return status;
+    }
+
+    return SCPE_OK;
+}
+
+static double fp_unpack(t_uint64 bits, unsigned size)
+{
+    if (size == 4) {
+        uint32 raw = (uint32)bits;
+        float value;
+
+        memcpy(&value, &raw, 4);
+        return (double)value;
+    } else {
+        double value;
+
+        memcpy(&value, &bits, 8);
+        return value;
+    }
+}
+
+static t_uint64 fp_pack(double value, unsigned size)
+{
+    if (size == 4) {
+        float converted = (float)value;
+        uint32 raw;
+
+        memcpy(&raw, &converted, 4);
+        return raw;
+    } else {
+        t_uint64 raw;
+
+        memcpy(&raw, &value, 8);
+        return raw;
+    }
+}
+
+static t_stat fp_instruction(NS32016_STATE *s,
+                             NS32016_READ read_byte,
+                             NS32016_WRITE write_byte,
+                             uint8 prefix, uint16 word,
+                             unsigned offset)
+{
+    unsigned operation;
+    unsigned size;
+    OPERAND m[2] = { { 0 }, { 0 } };
+    t_uint64 a = 0, b = 0, result = 0;
+    uint32 integer;
+    double x, y, z, minimum, maximum;
+    t_bool rmw;
+    t_stat status;
+
+    if (!(s->cfg & 2u) ||
+        sizeof(float) != 4 || sizeof(double) != 8)
+        return STOP_NOCPU;
+
+    m[0].gen = word >> 11;
+    m[1].gen = (word >> 6) & 31;
+
+    if (prefix == 0x3e) {
+        /* Format 9: integer and floating-point conversions. */
+
+        operation = (word >> 3) & 7;
+        size = (word & 3) + 1;
+
+        /*
+         * LFSR and SFSR are single-operand instructions.
+         * The status register is 16 bits on the NS32081,
+         * transferred using a doubleword integer operand.
+         */
+        if (operation == 1 || operation == 6) {
+            OPERAND *o = &m[operation == 1 ? 0 : 1];
+
+            o->size = 4;
+
+            status = decode_operands(s, read_byte,
+                                     &offset, o, 1);
+            if (status != SCPE_OK)
+                return status;
+
+            if (operation == 1) {
+                status = operand_read(s, read_byte,
+                                      o, TRUE, &integer);
+                if (status != SCPE_OK)
+                    return status;
+
+                s->fsr = integer & 0xffffu;
+            } else {
+                status = operand_write(s, read_byte, write_byte,
+                                       o, TRUE, s->fsr);
+                if (status != SCPE_OK)
+                    return status;
+
+                /* The previous trap type has been reported. */
+                s->fsr &= ~7u;
+            }
+
+            s->pc += offset;
+            return SCPE_OK;
+        }
+
+        /*
+         * Do not silently perform arithmetic using unsupported
+         * FSR rounding modes or enabled numerical traps.
+         */
+        if (s->fsr & 0x01a8u)
+            return STOP_NOCPU;
+
+
+        m[0].size = m[1].size = (word & 4) ? 4 : 8;
+
+        switch (operation) {
+        case 0:                 /* MOVif */
+            if (size == 3)
+                return STOP_NOCPU;
+
+            m[0].size = size;
+            break;
+
+        case 2:                 /* MOVLF */
+            m[0].size = 8;
+            m[1].size = 4;
+            break;
+
+        case 3:                 /* MOVFL */
+            m[0].size = 4;
+            m[1].size = 8;
+            break;
+
+        case 4:                 /* ROUNDfi */
+        case 5:                 /* TRUNCfi */
+        case 7:                 /* FLOORfi */
+            if (size == 3)
+                return STOP_NOCPU;
+
+            m[1].size = size;
+            break;
+
+        default:
+            return STOP_NOCPU;
+        }
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        if (operation == 0) {
+            status = operand_read(s, read_byte,
+                                  &m[0], TRUE, &integer);
+            if (status != SCPE_OK)
+                return status;
+
+            x = size == 1 ? (int8)integer :
+                size == 2 ? (int16)integer : (int32)integer;
+
+            result = fp_pack(x, m[1].size);
+
+            status = fp_write(s, read_byte, write_byte,
+                              &m[1], TRUE, result);
+        } else {
+            status = fp_read(s, read_byte, &m[0], TRUE, &a);
+            if (status != SCPE_OK)
+                return status;
+
+            x = fp_unpack(a, m[0].size);
+
+            if (!isfinite(x))
+                return STOP_NOCPU;
+
+            if (operation == 2 || operation == 3) {
+                result = fp_pack(x, m[1].size);
+
+                if (!isfinite(fp_unpack(result, m[1].size)))
+                    return STOP_NOCPU;
+
+                status = fp_write(s, read_byte, write_byte,
+                                  &m[1], TRUE, result);
+            } else {
+                if (operation == 4)
+                    z = nearbyint(x);
+                else if (operation == 5)
+                    z = trunc(x);
+                else
+                    z = floor(x);
+
+                minimum = size == 1 ? -128.0 :
+                          size == 2 ? -32768.0 : -2147483648.0;
+
+                maximum = size == 1 ? 127.0 :
+                          size == 2 ? 32767.0 : 2147483647.0;
+
+                if (z < minimum || z > maximum)
+                    return STOP_NOCPU;
+
+                status = operand_write(s, read_byte, write_byte,
+                                       &m[1], TRUE,
+                                       (uint32)(int32)z);
+            }
+        }
+    } else {
+        /* Format 11: floating-point moves and arithmetic. */
+
+        if (word & 2)
+            return STOP_NOCPU;
+
+        operation = (word >> 2) & 15;
+        size = (word & 1) ? 4 : 8;
+
+        /* Bit-preserving moves remain valid in every mode. */
+        if (operation != 1 && (s->fsr & 0x01a8u))
+            return STOP_NOCPU;
+
+        m[0].size = m[1].size = size;
+
+        switch (operation) {
+        case 0:                 /* ADD */
+        case 4:                 /* SUB */
+        case 8:                 /* DIV */
+        case 12:                /* MUL */
+            rmw = TRUE;
+            break;
+
+        case 1:                 /* MOV */
+        case 2:                 /* CMP */
+        case 5:                 /* NEG */
+        case 13:                /* ABS */
+            rmw = FALSE;
+            break;
+
+        default:
+            return STOP_NOCPU;
+        }
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = fp_read(s, read_byte, &m[0], TRUE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        if (rmw || operation == 2) {
+            status = fp_read(s, read_byte, &m[1],
+                             operation == 2, &b);
+
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        if (operation == 1) {
+            /* Bit-preserving move, including nonnumeric values. */
+            result = a;
+        } else {
+            x = fp_unpack(a, size);
+            y = fp_unpack(b, size);
+
+            if (!isfinite(x) || !isfinite(y))
+                return STOP_NOCPU;
+
+            switch (operation) {
+            case 0:
+                z = y + x;
+                break;
+
+            case 2:
+                s->psr &= ~(PSR_N | PSR_Z);
+
+                /* Match the local NS32081 reference. */
+                if (a == b)
+                    s->psr |= PSR_Z;
+
+                if (x >= y)
+                    s->psr |= PSR_N;
+
+                s->fsr &= ~7u;
+                s->pc += offset;
+                return SCPE_OK;
+
+            case 4:
+                z = y - x;
+                break;
+
+            case 5:
+                z = -x;
+                break;
+
+            case 8:
+                if (x == 0.0)
+                    return STOP_NOCPU;
+
+                z = y / x;
+                break;
+
+            case 12:
+                z = y * x;
+                break;
+
+            case 13:
+                z = fabs(x);
+                break;
+
+            default:
+                return STOP_NOCPU;
+            }
+
+            if (!isfinite(z))
+                return STOP_NOCPU;
+
+            result = fp_pack(z, size);
+
+            if (!isfinite(fp_unpack(result, size)))
+                return STOP_NOCPU;
+        }
+
+        status = fp_write(s, read_byte, write_byte,
+                          &m[1], !rmw, result);
+    }
+
+    if (status != SCPE_OK)
+        return status;
+
+    s->fsr &= ~7u;
+    s->pc += offset;
+    return SCPE_OK;
+}
+
 static t_stat extended_instruction(NS32016_STATE *s,
                                   NS32016_READ read_byte,
                                   NS32016_WRITE write_byte,
@@ -538,70 +956,10 @@ static t_stat extended_instruction(NS32016_STATE *s,
 
     word = lo | ((uint16)hi << 8);
 
-    /*
-     * Format 9: initial NS32081 floating-point support.
-     * MOVLF converts an IEEE binary64 immediate operand
-     * to an IEEE binary32 memory operand.
-     *
-     * Floating-point registers, exception handling and
-     * configurable rounding modes remain unimplemented.
-     */
-    if (prefix == 0x3e) {
-        t_uint64 raw = 0;
-        double source;
-        float destination;
-        uint32 converted;
-        uint8 byte;
-        unsigned i;
+    if (prefix == 0x3e || prefix == 0xbe)
+        return fp_instruction(s, read_byte, write_byte,
+                              prefix, word, offset);
 
-        /* Require the configured FPU. */
-        if (!(s->cfg & 2u))
-            return STOP_NOCPU;
-
-        /* MOVLF, immediate source, unindexed destination. */
-        if (((word >> 3) & 7) != 2 ||
-            !(word & 4) ||
-            (word >> 11) != 20)
-            return STOP_NOCPU;
-
-        m[1].gen = (word >> 6) & 31;
-        m[1].size = 4;
-
-        /* FPU registers and indexed operands are not supported yet. */
-        if (m[1].gen < 8 ||
-            m[1].gen == 20 ||
-            m[1].gen >= 28)
-            return STOP_NOCPU;
-
-        if (sizeof(source) != 8 ||
-            sizeof(destination) != 4)
-            return STOP_NOCPU;
-
-        for (i = 0; i < 8; ++i) {
-            status = fetch(s, read_byte, &offset, &byte);
-            if (status != SCPE_OK)
-                return status;
-
-            raw = (raw << 8) | byte;
-        }
-
-        status = decode_operands(s, read_byte,
-                                 &offset, &m[1], 1);
-        if (status != SCPE_OK)
-            return status;
-
-        memcpy(&source, &raw, sizeof(source));
-        destination = (float)source;
-        memcpy(&converted, &destination, sizeof(converted));
-
-        status = operand_write(s, read_byte, write_byte,
-                               &m[1], TRUE, converted);
-        if (status != SCPE_OK)
-            return status;
-
-        s->pc += offset;
-        return SCPE_OK;
-    }
     operation = (word >> 2) & 15;
     size = (word & 3) + 1;
 
@@ -1840,7 +2198,7 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         return SCPE_OK;
     }
 
-    if (op == 0x3e)
+    if (op == 0x3e || op == 0xbe)
         return extended_instruction(s, read_byte, write_byte,
                                     op, offset);
 
