@@ -75,6 +75,22 @@ static t_stat cpu_reset(DEVICE *dptr)
     return SCPE_OK;
 }
 
+static t_stat cpu_bus_read(t_addr addr, uint8 *value)
+{
+    if (addr == 0x7ffe00u || addr == 0xfffe00u)
+        return STOP_HW;
+
+    return s375_read_byte(addr, value);
+}
+
+static t_stat cpu_bus_write(t_addr addr, uint8 value)
+{
+    if (addr == 0x7ffe00u || addr == 0xfffe00u)
+        return STOP_HW;
+
+    return s375_write_byte(addr, value);
+}
+
 t_stat sim_instr(void)
 {
     t_stat status;
@@ -89,7 +105,7 @@ t_stat sim_instr(void)
         if (sim_brk_summ && sim_brk_test(cpu.pc, SWMASK('E')))
             return STOP_IBKPT;
 
-        status = ns32016_step(&cpu, s375_read_byte);
+        status = ns32016_step(&cpu, cpu_bus_read, cpu_bus_write);
         if (status != SCPE_OK)
             return status;
 

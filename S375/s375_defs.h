@@ -9,6 +9,7 @@
 
 #define STOP_NOCPU 1
 #define STOP_IBKPT 2
+#define STOP_HW 3
 
 /* Initial physical memory configuration. */
 #define S375_RAM_SIZE 0x800000u

@@ -143,3 +143,32 @@ or a complete monitor boot.
 
 Instruction timing, interrupt delivery, exception semantics,
 MMU translation and reset-time ROM mapping remain incomplete.
+
+## General operand engine
+
+Implemented operand forms include registers, immediates, absolute
+addresses, register-relative addresses, frame-relative addresses,
+stack-relative addresses, static-base-relative addresses,
+PC-relative addresses, memory-indirect operands, external linkage,
+scaled indexing and top-of-stack transfers.
+
+Additional instructions: MOV, MOVQ, ADD, ADDQ, SUB, CMP, CMPQ,
+ACB, BIC, OR and JUMP.
+
+The operand engine separates instruction immediates from
+little-endian memory data and preserves unaffected register bits
+during byte and word writes.
+
+Regression testing:
+
+    python3 S375/test_operands.py
+
+Monitor 1.11 now reaches its first diagnostic hardware access
+at address 800030. CPU accesses to the confirmed IPL register
+at FFFE00 and the inferred early alias at 7FFE00 deliberately
+stop until hardware decoding is implemented.
+
+The CPU preserves its register state on failed instructions.
+Memory writes that fail partway through a transfer are not yet
+transactional. Bus-cycle behavior and hardware exception
+semantics remain incomplete.

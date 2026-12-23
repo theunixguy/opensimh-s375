@@ -98,13 +98,13 @@ assert values(run(commands), "PC") == expected
 print(f"Signed displacement decoding: {len(cases)}/{len(cases)} PASS")
 
 # LPRW MOD, immediate; LPRD SB, immediate;
-# LPRD SB, R3; NOP; unsupported opcode.
+# LPRD SB, R3; NOP; reserved operand encoding.
 program = bytes.fromhex(
     "ED A7 00 10 "
     "6F A5 00 80 13 1C "
     "6F 1D "
     "A2 "
-    "00"
+    "5F 98"
 )
 
 commands = deposit_program(0x30000, program)

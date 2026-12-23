@@ -23,6 +23,9 @@ typedef struct {
 
 typedef t_stat (*NS32016_READ)(t_addr, uint8 *);
 
-t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte);
+typedef t_stat (*NS32016_WRITE)(t_addr, uint8);
+
+t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
+                    NS32016_WRITE write_byte);
 
 #endif

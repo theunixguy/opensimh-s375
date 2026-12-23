@@ -17,7 +17,8 @@ DEVICE *sim_devices[] = {
 const char *sim_stop_messages[SCPE_BASE] = {
     "Unknown error",
     "Instruction or CPU feature not implemented",
-    "Breakpoint"
+    "Breakpoint",
+    "Unimplemented hardware register access"
 };
 
 t_stat sim_load(FILE *ptr, CONST char *cptr,
