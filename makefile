@@ -3065,7 +3065,7 @@ ${BIN}frontpaneltest${EXE} : frontpanel/FrontPanelTest.c sim_sock.c sim_frontpan
 
 # Symmetric 375 simulator
 S375D = ${SIMHD}/S375
-S375_SRC = ${S375D}/s375_cpu.c ${S375D}/s375_sys.c
+S375_SRC = ${S375D}/s375_cpu.c ${S375D}/s375_sys.c ${S375D}/s375_mem.c
 S375_OPT = -DUSE_INT64 -DUSE_ADDR64 -I ${S375D}
 
 .PHONY: s375

@@ -8,7 +8,30 @@ static uint32 cpu_gpr[8];
 
 static t_stat cpu_reset(DEVICE *dptr);
 
-UNIT cpu_unit = { UDATA(NULL, 0, 0) };
+UNIT cpu_unit = {
+    UDATA(NULL, UNIT_FIX | UNIT_BINK, S375_RAM_SIZE)
+};
+
+static t_stat cpu_examine(t_value *value, t_addr addr,
+                          UNIT *uptr, int32 sw)
+{
+    uint8 byte;
+    t_stat status = s375_read_byte(addr, &byte);
+
+    if (status == SCPE_OK)
+        *value = byte;
+
+    return status;
+}
+
+static t_stat cpu_deposit(t_value value, t_addr addr,
+                          UNIT *uptr, int32 sw)
+{
+    if (value > 0xff)
+        return SCPE_ARG;
+
+    return s375_write_byte(addr, (uint8)value);
+}
 
 REG cpu_reg[] = {
     { HRDATAD(PC, cpu_pc, 32, "Program counter") },
@@ -29,10 +52,12 @@ DEVICE cpu_dev = {
     .registers = cpu_reg,
     .numunits = 1,
     .aradix = 16,
-    .awidth = 32,
+    .awidth = 24,
     .aincr = 1,
     .dradix = 16,
     .dwidth = 8,
+    .examine = cpu_examine,
+    .deposit = cpu_deposit,
     .reset = cpu_reset
 };
 

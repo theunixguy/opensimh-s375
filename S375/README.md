@@ -7,20 +7,25 @@ Part of the BitHistory.org Symmetric 375 preservation project.
 
 ## Development status
 
-Initial simulator framework only.
+Initial simulator framework and physical memory subsystem.
 
 Implemented:
 - OpenSIMH console integration.
 - Eight 32-bit general-purpose registers.
 - Program counter.
 - Placeholder CPU reset.
+- 8 MiB provisional RAM configuration.
+- 8 KiB read-only monitor ROM at physical address 0x800000.
+- Byte-addressable physical memory examination and deposit.
+- External ROM loading with exact image-size validation.
+- Nonexistent-memory handling.
 - Explicit stop for unimplemented instruction execution.
 
 Not yet implemented:
 - NS32000 instruction execution and disassembly.
 - Processor status and control registers.
-- Physical memory map and MMU.
-- ROM loading and hardware reset semantics.
+- Remaining physical address decoding and MMU.
+- Reset-time ROM mapping and hardware reset semantics.
 - Interrupt controller, timers and serial console.
 - WD1002 disk controller.
 - SCSI and Ethernet interfaces.
@@ -51,3 +56,46 @@ Historical ROMs, disk images and recovered proprietary software
 are maintained separately from the emulator source repository.
 
 New S375 framework code is provided under the MIT license.
+
+## Physical memory
+
+| Address range | Implementation |
+|---|---|
+| 000000-7FFFFF | Provisional 8 MiB RAM aperture |
+| 800000-801FFF | External monitor ROM |
+| 802000-FFFFFF | Currently unimplemented |
+
+The monitor ROM base is corroborated by recovered Symmetric
+devvm.h source and original monitor disassembly.
+
+The RAM population is provisional. Reset-time address decoding,
+device aliases and controller registers remain to be investigated.
+
+Load an externally supplied assembled monitor ROM using:
+
+    sim> load -r /path/to/monitor.bin
+    sim> examine 800000-80000f
+
+Only raw 8192-byte ROM images are accepted. Invalid image sizes
+do not replace a previously loaded ROM. Normal memory deposits
+cannot modify the ROM. Simulator reset preserves RAM and ROM.
+
+### Memory regression testing
+
+    make s375
+    python3 S375/test_memory.py
+
+The regression test uses a generated synthetic ROM and requires
+no historical firmware.
+
+Both preserved historical monitor revisions were also tested
+on 2026-12-23 by reading all 8192 bytes through the simulator
+and comparing them against the original assembled ROM images.
+
+| Monitor | Verified bytes | SHA-256 |
+|---|---:|---|
+| 1.9 | 8192/8192 | 5c64913c5fe8778475734e0a7060e917f79db69fe391c807edd7e129055924e7 |
+| 1.11 | 8192/8192 | c32ddd6cbdbe4a65a559c555bb1d681992ef2519d2dba3f95d3a31d55a647cfa |
+
+Both original firmware images remained unchanged.
+No historical firmware is distributed in this repository.

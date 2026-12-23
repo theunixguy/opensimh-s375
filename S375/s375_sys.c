@@ -22,7 +22,13 @@ const char *sim_stop_messages[SCPE_BASE] = {
 t_stat sim_load(FILE *ptr, CONST char *cptr,
                 CONST char *fnam, int flag)
 {
-    return SCPE_NOFNC;
+    if (flag)
+        return SCPE_NOFNC;
+
+    if (!(sim_switches & SWMASK('R')) || *cptr)
+        return SCPE_ARG;
+
+    return s375_load_rom(ptr);
 }
 
 t_stat fprint_sym(FILE *ofile, t_addr addr, t_value *val,
