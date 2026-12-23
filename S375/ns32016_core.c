@@ -1975,7 +1975,7 @@ static t_stat module_read(NS32016_READ read_byte, uint32 address,
 }
 
 static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
-                      NS32016_WRITE write_byte, NS32016_VALIDATE validate)
+                      NS32016_WRITE write_byte, NS32016_VALIDATE validate, t_bool *svc)
 {
     unsigned offset = 0;
     uint8 op, byte;
@@ -1990,6 +1990,15 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
     status = fetch(s, read_byte, &offset, &op);
     if (status != SCPE_OK)
         return status;
+
+    /* Format 1: supervisor call, architectural vector 5. */
+    if (op == 0xe2) {
+        *svc = TRUE;
+
+        /* Save the address of the SVC instruction itself.
+           The original UNIX trap handler advances the PC. */
+        return SCPE_OK;
+    }
 
     if ((op & 0x0f) == 0x0a) {
         int32 disp;
@@ -2721,25 +2730,27 @@ static t_stat exception_entry(NS32016_STATE *s,
                         uint8 vector, t_bool hardware)
 {
     NS32016_STATE saved = *s;
+    uint16 frame_psr = saved.psr;
     uint32 desc, mod, sb, pc;
     t_stat status;
 
-    /*
-     * Hardware interrupts respect PSR.I. Synchronous aborts
-     * must be delivered regardless of interrupt masking.
-     */
     if (hardware && !(s->psr & PSR_I))
         return SCPE_OK;
 
-    if (!hardware)
-        saved.psr &= ~PSR_P;
+    /* Abort frames clear the pending trace flag. */
+    if (!hardware && vector == 2)
+        frame_psr &= ~PSR_P;
 
-    s->psr &= ~(PSR_I | PSR_P | PSR_S |
-                PSR_U | PSR_T);
+    /* All exception processing runs on the supervisor stack. */
+    s->psr &= ~(PSR_P | PSR_S | PSR_U | PSR_T);
+
+    /* SVC leaves the interrupt-enable state unchanged. */
+    if (hardware || vector == 2)
+        s->psr &= ~PSR_I;
 
     s->sp0 -= 4;
     status = write_le(write_byte, s->sp0, 4,
-                     ((uint32)saved.psr << 16) | saved.mod);
+                     ((uint32)frame_psr << 16) | saved.mod);
     if (status != SCPE_OK)
         goto failed;
 
@@ -2801,7 +2812,12 @@ t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
                     NS32016_WRITE write_byte, NS32016_VALIDATE validate)
 {
     NS32016_STATE next = *s;
-    t_stat status = execute(&next, read_byte, write_byte, validate);
+    t_bool svc = FALSE;
+    t_stat status = execute(&next, read_byte, write_byte,
+                            validate, &svc);
+
+    if (status == SCPE_OK && svc)
+        return exception_entry(s, read_byte, write_byte, 5, FALSE);
 
     if (status == SCPE_OK)
         *s = next;
