@@ -959,6 +959,68 @@ static t_stat extended_instruction(NS32016_STATE *s,
 
     word = lo | ((uint16)hi << 8);
 
+    /* Format 5: CMPSi, compare strings with optional translation. */
+    if (prefix == 0x0e && (word & 0xf87c) == 0x0004) {
+        unsigned width = (word & 3) + 1;
+        unsigned uw = (word >> 9) & 3;
+        t_bool translate = (word & 0x0080) != 0;
+        t_bool backward = (word & 0x0100) != 0;
+        uint32 src, dst;
+        uint8 translated;
+
+        if (width == 3 || uw == 2 || (translate && width != 1))
+            return STOP_NOCPU;
+
+        s->psr &= ~PSR_F;
+        compare(s, width, 0, 0);
+
+        while (s->r[0]) {
+            t_bool match;
+
+            status = read_le(read_byte, s->r[1], width, &src);
+            if (status != SCPE_OK)
+                return status;
+
+            status = read_le(read_byte, s->r[2], width, &dst);
+            if (status != SCPE_OK)
+                return status;
+
+            if (translate) {
+                status = read_byte(
+                    (s->r[3] + (uint8)src) & ADDRESS_MASK,
+                    &translated);
+                if (status != SCPE_OK)
+                    return status;
+                src = translated;
+            }
+
+            match = ((src ^ s->r[4]) & mask_for(width)) == 0;
+
+            if ((uw == 1 && !match) || (uw == 3 && match)) {
+                s->psr |= PSR_F;
+                break;
+            }
+
+            if (src != dst) {
+                compare(s, width, src, dst);
+                break;
+            }
+
+            --s->r[0];
+
+            if (backward) {
+                s->r[1] -= width;
+                s->r[2] -= width;
+            } else {
+                s->r[1] += width;
+                s->r[2] += width;
+            }
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     /*
      * Format 5: MOVSi and SKPSi with string options.
      *
@@ -1060,6 +1122,91 @@ static t_stat extended_instruction(NS32016_STATE *s,
      * Initially support MSR access with translation disabled.
      * Other MMU functions must not silently succeed.
      */
+    /* Format 8: variable-offset bit-field extraction/insertion. */
+    if ((prefix == 0x2e || prefix == 0xae) && !(word & 4)) {
+        t_bool insert = prefix == 0xae;
+        unsigned reg = (word >> 3) & 7;
+        unsigned shift;
+        int32 bit_offset, byte_offset, length;
+        uint32 base, field_mask, address = 0;
+        OPERAND *base_op;
+
+        if (size == 3)
+            return STOP_NOCPU;
+
+        m[0].gen = word >> 11;
+        m[1].gen = (word >> 6) & 31;
+
+        m[0].size = insert ? size : 4;
+        m[1].size = insert ? 4 : size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = displacement(s, read_byte, &offset, &length);
+        if (status != SCPE_OK)
+            return status;
+
+        if (length < 0 || length > 32)
+            return STOP_NOCPU;
+
+        field_mask = length == 32 ? 0xffffffffu :
+                     (1u << length) - 1u;
+
+        bit_offset = (int32)s->r[reg];
+        base_op = &m[insert ? 1 : 0];
+
+        if (insert) {
+            status = operand_read(s, read_byte, &m[0], TRUE, &a);
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        if (base_op->type == OP_REG) {
+            base = s->r[base_op->gen];
+            shift = (uint32)bit_offset & 31;
+        } else {
+            status = effective_address(s, read_byte, base_op, &address);
+            if (status != SCPE_OK)
+                return status;
+
+            byte_offset = bit_offset / 8;
+            if (bit_offset < 0 && bit_offset % 8)
+                --byte_offset;
+
+            address = (address + (uint32)byte_offset) & ADDRESS_MASK;
+            shift = (uint32)bit_offset & 7;
+
+            status = read_le(read_byte, address, 4, &base);
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        if (insert) {
+            uint32 mask = field_mask << shift;
+            result = (base & ~mask) | ((a << shift) & mask);
+
+            if (base_op->type == OP_REG) {
+                s->r[base_op->gen] = result;
+            } else {
+                status = write_le(write_byte, address, 4, result);
+                if (status != SCPE_OK)
+                    return status;
+            }
+        } else {
+            result = (base >> shift) & field_mask;
+
+            status = operand_write(s, read_byte, write_byte,
+                                   &m[1], TRUE, result);
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     if (prefix == 0xae) {
         unsigned reg = (word >> 3) & 7;
         uint32 source, destination;
@@ -2116,7 +2263,7 @@ static t_stat module_read(NS32016_READ read_byte, uint32 address,
 static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
                       NS32016_WRITE write_byte, NS32016_VALIDATE validate,
                       NS32016_READ user_read,
-                      NS32016_WRITE user_write, t_bool *svc)
+                      NS32016_WRITE user_write, unsigned *trap_vector)
 {
     unsigned offset = 0;
     uint8 op, byte;
@@ -2132,9 +2279,20 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
     if (status != SCPE_OK)
         return status;
 
+    /*
+     * Floating-point instructions with CFG.F clear cause UND.
+     * UNIX uses this exception to activate and restore the FPU
+     * lazily when a process first executes an FP instruction.
+     */
+    if ((op == 0x3e || op == 0xbe) && !(s->cfg & 2u)) {
+        *trap_vector = 10;
+        return SCPE_OK;
+    }
+
+
     /* Format 1: supervisor call, architectural vector 5. */
     if (op == 0xe2) {
-        *svc = TRUE;
+        *trap_vector = 5;
 
         /* Save the address of the SVC instruction itself.
            The original UNIX trap handler advances the PC. */
@@ -2386,7 +2544,7 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
                                     op, offset);
 
-    if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e || op == 0xee || op == 0x6e || op == 0xae)
+    if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e || op == 0xee || op == 0x6e || op == 0xae || op == 0x2e)
         return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
                                     op, offset);
 
@@ -2994,12 +3152,13 @@ t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
                     NS32016_WRITE user_write)
 {
     NS32016_STATE next = *s;
-    t_bool svc = FALSE;
+    unsigned trap_vector = 0;
     t_stat status = execute(&next, read_byte, write_byte,
-                            validate, user_read, user_write, &svc);
+                            validate, user_read, user_write, &trap_vector);
 
-    if (status == SCPE_OK && svc)
-        return exception_entry(s, read_byte, write_byte, 5, FALSE);
+    if (status == SCPE_OK && trap_vector)
+        return exception_entry(s, read_byte, write_byte,
+                               (uint8)trap_vector, FALSE);
 
     if (status == SCPE_OK)
         *s = next;

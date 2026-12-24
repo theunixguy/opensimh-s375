@@ -244,9 +244,9 @@ unchanged.
 Execution successfully transferred to address zero and began
 executing the original bootstrap instructions.
 
-Current limitations include single-sector reads, no writes,
-no complete hard disk model, and temporary debugger-assisted
-selection of floppy drive 3.
+At this stage, limitations included single-sector reads, no writes,
+and no hard disk support. Subsequent milestones below document
+writable media and hard disk operation.
 
 ### Original UNIX secondary bootstrap
 
@@ -265,8 +265,8 @@ were used without modification.
 
 This demonstrates execution of both original bootstrap stages
 and reproduction of the UNIX kernel loading values. Complete
-kernel payload verification, kernel entry and initialization
-remain outstanding.
+kernel payload verification was outstanding at this stage.
+Kernel entry and initialization were subsequently achieved.
 
 The development configuration currently depends on provisional
 legacy peripheral address aliases, debugger-assisted selection
@@ -344,3 +344,82 @@ drive selection equivalent to the original monitor command
 This milestone establishes functional interactive UNIX operation,
 including user-space program execution and persistent disk I/O.
 It does not represent complete hardware emulation.
+
+
+### Native hard disk operation — December 23, 2026
+
+The original RELEASE 4 SYMMETRIX kernel now supports a writable,
+emulated WD1010 hard disk alongside the rescue floppy.
+
+The implemented hard disk geometry matches the original
+MiniScribe 6085 system disk:
+
+- 1024 cylinders.
+- Eight heads.
+- Nine 1024-byte sectors per track.
+- 73,728 sectors, totaling 75,497,472 bytes (72 MiB).
+- Zero-based hard disk sector addressing.
+- One-based floppy sector addressing.
+- Explicit writable attachments; read-only protection by default.
+
+The original Symmetric disk-label format and partition geometry
+were used to initialize a new hard disk image independently of
+the incomplete recovered historical disk images.
+
+Additional emulator improvements:
+
+- WD1010 hard disk sector addressing, reads and writes.
+- Delayed write-completion interrupts and controller BUSY status.
+- NS32081 lazy floating-point activation through the UND exception.
+- NS32016 variable-offset EXT and INS bit-field instructions.
+- NS32016 CMPS byte, word and doubleword string comparisons,
+  including translated, backward and conditional operations.
+
+Using the original UNIX utilities, a 56.4 MB filesystem was
+created on hard disk partition h:
+
+    # /etc/mknod /dev/wd0h b 0 7
+    # /etc/mknod /dev/rwd0h c 2 7
+    # sync
+    # /etc/mkfs /dev/rwd0h 55080 1024 9 8 4096 1024
+    /dev/rwd0h:     55080 sectors in 765 cylinders of 8 tracks, 9 sectors
+            56.4Mb in 24 cyl groups (32 c/g, 2.36Mb/g, 1024 i/g)
+
+The resulting filesystem passed all five phases of the original
+UNIX filesystem consistency checker without reported errors:
+
+    # /etc/fsck -n /dev/rwd0h
+    ** /dev/rwd0h (NO WRITE)
+    ** Last Mounted on
+    ** Phase 1 - Check Blocks and Sizes
+    ** Phase 2 - Check Pathnames
+    ** Phase 3 - Check Connectivity
+    ** Phase 4 - Check Reference Counts
+    ** Phase 5 - Check Cyl groups
+    2 files, 5 used, 51698 free (6 frags, 12923 blocks)
+
+The filesystem was mounted as /usr, and persistent file storage
+was demonstrated:
+
+    # mkdir /usr
+    # /etc/mount /dev/wd0h /usr
+    # df /dev/wd0h
+    Filesystem    kbytes    used   avail capacity  Mounted on
+    /dev/wd0h      51703       5   46527     0%    /usr
+    # echo "Hello from the Symmetric 375 hard disk" > /usr/hello
+    # sync
+    # /etc/umount /dev/wd0h
+    # /etc/mount /dev/wd0h /usr
+    # cat /usr/hello
+    Hello from the Symmetric 375 hard disk
+
+This milestone demonstrates native filesystem creation,
+validation, mounting, file creation and persistent storage
+using the historical operating system and utilities, without
+patching the original kernel or utilities.
+
+The WD1010 write-completion delay is provisional rather than
+cycle-accurate. Hard disk geometry is currently fixed, and
+complete hardware emulation remains outstanding.
+
+Milestone tag: `s375-unix-harddisk-20261223`

@@ -79,8 +79,12 @@ static uint32 clock_counter;
 static unsigned clock_divider;
 static t_bool clock_running;
 
+static void wd_tick(void);
+
 void s375_clock_tick(void)
 {
+    wd_tick();
+
     if (!clock_running)
         return;
 
@@ -257,7 +261,8 @@ t_stat s375_console_poll(void)
 }
 
 /*
- * WD1010-compatible floppy controller with explicit writable media.
+ * WD1010-compatible disk controller with explicit writable media.
+ * Drives 0-2: 1024 cylinders, 8 heads, 9 sectors, 1024 bytes.
  * Drive 3: 80 cylinders, 2 heads, 5 sectors, 1024 bytes.
  */
 
@@ -271,9 +276,17 @@ t_stat s375_console_poll(void)
 #define WD_SECTOR_SIZE 1024u
 #define WD_IMAGE_SIZE (80u * 2u * 5u * WD_SECTOR_SIZE)
 
+#define WD_HD_CYLINDERS 1024u
+#define WD_HD_HEADS 8u
+#define WD_HD_SECTORS 9u
+#define WD_HD_IMAGE_SIZE (WD_HD_CYLINDERS * WD_HD_HEADS * \
+                          WD_HD_SECTORS * WD_SECTOR_SIZE)
+
 static uint8 wd_regs[8];
 static uint8 wd_error;
 static t_bool wd_irq_pending;
+#define WD_WRITE_DELAY_TICKS 4096u
+static unsigned wd_completion_ticks;
 
 t_bool s375_wd_irq_pending(void)
 {
@@ -284,16 +297,18 @@ static unsigned wd_position;
 static unsigned wd_remaining;
 static t_bool wd_writing;
 static unsigned long wd_write_offset;
+static unsigned wd_write_drive;
 
 static UNIT wd_unit[4] = {
-    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_IMAGE_SIZE) },
-    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_IMAGE_SIZE) },
-    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_IMAGE_SIZE) },
+    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_HD_IMAGE_SIZE) },
+    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_HD_IMAGE_SIZE) },
+    { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_HD_IMAGE_SIZE) },
     { UDATA(NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_FIX, WD_IMAGE_SIZE) }
 };
 
 static void wd_controller_reset(void)
 {
+    wd_completion_ticks = 0;
     wd_irq_pending = FALSE;
     memset(wd_regs, 0, sizeof(wd_regs));
     wd_error = 0;
@@ -314,8 +329,8 @@ static t_stat wd_attach(UNIT *uptr, CONST char *cptr)
     int32 saved_switches = sim_switches;
     t_stat status;
 
-    if (uptr != &wd_unit[3])
-        return SCPE_ARG;
+    unsigned long expected_size =
+        uptr == &wd_unit[3] ? WD_IMAGE_SIZE : WD_HD_IMAGE_SIZE;
 
     /*
      * Default to read-only attachment.
@@ -336,7 +351,7 @@ static t_stat wd_attach(UNIT *uptr, CONST char *cptr)
         return status;
 
     if (fseek(uptr->fileref, 0, SEEK_END) != 0 ||
-        ftell(uptr->fileref) != WD_IMAGE_SIZE ||
+        ftell(uptr->fileref) != (long)expected_size ||
         fseek(uptr->fileref, 0, SEEK_SET) != 0) {
         detach_unit(uptr);
         return SCPE_ARG;
@@ -365,11 +380,48 @@ static unsigned wd_drive(void)
     return (wd_regs[6] >> 3) & 3;
 }
 
+/* Optional hard disk controller diagnostics. */
+static void wd_trace(const char *event)
+{
+    static FILE *fp;
+    const char *path = getenv("S375_WD_TRACE");
+
+    if (!path)
+        return;
+
+    if (!fp)
+        fp = fopen(path, "a");
+
+    if (!fp)
+        return;
+
+    fprintf(fp,
+            "%s drive=%u cmd=%02x cyl=%u head=%u sector=%u "
+            "count=%u remaining=%u irq=%u error=%02x sdh=%02x\n",
+            event, wd_drive(), wd_regs[7],
+            wd_regs[4] | ((unsigned)wd_regs[5] << 8),
+            wd_regs[6] & 7, wd_regs[3], wd_regs[2],
+            wd_remaining, (unsigned)wd_irq_pending,
+            wd_error, wd_regs[6]);
+
+    fflush(fp);
+}
+
 static t_bool wd_ready(void)
 {
-    return wd_drive() == 3 &&
-           (wd_unit[3].flags & UNIT_ATT) &&
-           wd_unit[3].fileref != NULL;
+    UNIT *uptr = &wd_unit[wd_drive()];
+
+    return (uptr->flags & UNIT_ATT) &&
+           uptr->fileref != NULL;
+}
+
+/* Advance independently of the DUART clock configuration. */
+static void wd_tick(void)
+{
+    if (wd_completion_ticks && --wd_completion_ticks == 0) {
+        wd_irq_pending = TRUE;
+        wd_trace("WRITE COMPLETE");
+    }
 }
 
 static t_stat wd_port_read(t_addr addr, uint8 *value)
@@ -387,8 +439,10 @@ static t_stat wd_port_read(t_addr addr, uint8 *value)
         *value = wd_sector_data[wd_position++];
         --wd_remaining;
 
-        if (!wd_remaining)
+        if (!wd_remaining) {
             wd_regs[2] = 0;
+            wd_trace("READ COMPLETE");
+        }
 
         break;
 
@@ -397,17 +451,18 @@ static t_stat wd_port_read(t_addr addr, uint8 *value)
         break;
 
     case 7:
-        wd_irq_pending = FALSE;
-        /* Other drive geometries are not implemented yet. */
-        if (wd_drive() != 3)
-            return STOP_HW;
+        if (wd_irq_pending)
+            wd_trace("STATUS ACK");
 
+        wd_irq_pending = FALSE;
         *value = wd_ready() ? 0x50 : 0;
 
         if (wd_error)
             *value |= 0x01;
         if (wd_remaining)
             *value |= 0x08;
+        if (wd_completion_ticks)
+            *value |= 0x80;
 
         break;
 
@@ -423,6 +478,7 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
 {
     unsigned reg = (addr & 15u) / 2;
     unsigned cylinder, head, sector;
+    unsigned drive, cylinders, heads, sectors, origin;
     unsigned long offset;
 
     if (addr & 1)
@@ -435,19 +491,22 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
         wd_sector_data[wd_position++] = value;
 
         if (--wd_remaining == 0) {
-            UNIT *uptr = &wd_unit[3];
+            UNIT *uptr = &wd_unit[wd_write_drive];
 
             wd_writing = FALSE;
             wd_regs[2] = 0;
 
-            if (fseek(uptr->fileref, wd_write_offset, SEEK_SET) != 0 ||
+            if (!uptr->fileref || (uptr->flags & UNIT_RO) ||
+                fseek(uptr->fileref, wd_write_offset, SEEK_SET) != 0 ||
                 fwrite(wd_sector_data, 1, WD_SECTOR_SIZE,
                        uptr->fileref) != WD_SECTOR_SIZE ||
                 fflush(uptr->fileref) != 0)
                 wd_error = 0x04;
 
-            /* Writes complete only after all data is received. */
-            wd_irq_pending = TRUE;
+            /* DRQ clears now; media-write completion follows later. */
+            wd_irq_pending = FALSE;
+            wd_completion_ticks = WD_WRITE_DELAY_TICKS;
+            wd_trace("WRITE DATA RECEIVED");
         }
 
         return SCPE_OK;
@@ -462,12 +521,15 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
      * Command completion is currently synchronous.
      * Keep INTRQ asserted until the status register is read.
      */
+    wd_completion_ticks = 0;
     wd_irq_pending = TRUE;
 
     wd_remaining = 0;
     wd_position = 0;
     wd_writing = FALSE;
     wd_error = 0;
+
+    wd_trace("COMMAND");
 
     if (!wd_ready()) {
         wd_error = 0x04;
@@ -483,29 +545,36 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
     case 0x20:
     case 0x30:
         /* Single-sector transfers using the selected CHS address. */
+        drive = wd_drive();
+        cylinders = drive == 3 ? 80 : WD_HD_CYLINDERS;
+        heads = drive == 3 ? 2 : WD_HD_HEADS;
+        sectors = drive == 3 ? 5 : WD_HD_SECTORS;
+        origin = drive == 3 ? 1 : 0;
+
         cylinder = wd_regs[4] | ((unsigned)wd_regs[5] << 8);
         head = wd_regs[6] & 7;
         sector = wd_regs[3];
 
-        if ((wd_regs[6] & 0xe0) != 0x40 ||
+        if ((wd_regs[6] & 0x60) != 0x40 ||
             wd_regs[2] != 1 ||
-            cylinder >= 80 ||
-            head >= 2 ||
-            sector < 1 || sector > 5) {
+            cylinder >= cylinders ||
+            head >= heads ||
+            sector < origin || sector >= origin + sectors) {
             wd_error = 0x10;
             return SCPE_OK;
         }
 
-        offset = ((cylinder * 2 + head) * 5 + sector - 1)
+        offset = ((cylinder * heads + head) * sectors + sector - origin)
                  * WD_SECTOR_SIZE;
 
         if ((value & 0xf0) == 0x30) {
-            if (wd_unit[3].flags & UNIT_RO) {
+            if (wd_unit[drive].flags & UNIT_RO) {
                 wd_error = 0x04;
                 return SCPE_OK;
             }
 
             wd_write_offset = offset;
+            wd_write_drive = drive;
             wd_writing = TRUE;
             wd_remaining = WD_SECTOR_SIZE;
 
@@ -514,9 +583,9 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
             return SCPE_OK;
         }
 
-        if (fseek(wd_unit[3].fileref, offset, SEEK_SET) != 0 ||
+        if (fseek(wd_unit[drive].fileref, offset, SEEK_SET) != 0 ||
             fread(wd_sector_data, 1, WD_SECTOR_SIZE,
-                  wd_unit[3].fileref) != WD_SECTOR_SIZE) {
+                  wd_unit[drive].fileref) != WD_SECTOR_SIZE) {
             wd_error = 0x40;
             return SCPE_OK;
         }

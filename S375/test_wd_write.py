@@ -34,7 +34,9 @@ def run(image, writable, transfer):
             movb(byte, 0xC0FFFC00)
 
         status(1)
-        steps += len(payload) + 1
+        program.extend(b'\xa2' * 4096)
+        status(2)
+        steps += len(payload) + 4098
 
     commands = [
         f"attach -{'w' if writable else 'r'} wd3 {image}"
@@ -50,6 +52,7 @@ def run(image, writable, transfer):
         f"step {steps}",
         "examine r0",
         "examine r1",
+        "examine r2",
         "exit",
         ""
     ]
@@ -84,7 +87,8 @@ with tempfile.TemporaryDirectory() as directory:
     output = run(image, True, True)
 
     assert "R0:\t00000058" in output, output
-    assert "R1:\t00000050" in output, output
+    assert "R1:\t000000D0" in output, output
+    assert "R2:\t00000050" in output, output
 
     expected = original[:1024] + payload + original[2048:]
 
@@ -92,7 +96,8 @@ with tempfile.TemporaryDirectory() as directory:
 
     print("Write command asserts DRQ: PASS")
     print("1024-byte sector transfer: PASS")
-    print("DRQ clears after complete sector: PASS")
+    print("DRQ clears and BUSY asserts after complete sector: PASS")
+    print("Delayed write completion clears BUSY: PASS")
     print("Correct on-disk sector updated: PASS")
     print("All other sectors unchanged: PASS")
 
