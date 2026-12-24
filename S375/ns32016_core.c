@@ -2614,14 +2614,14 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
         /* Format 3: indirect control transfers. */
         if (operation == 7 &&
-            (quick == 0 || quick == 12 || quick == 14)) {
+            (quick == 0 || quick == 4 || quick == 12 || quick == 14)) {
             OPERAND stack = { 0 };
             uint32 destination;
 
             m.gen = word >> 11;
             m.size = size;
 
-            if (quick != 14 && (size != 4 && !(quick == 12 && size == 1 && getenv("S375_TEST_ADDR_SIZE") && strcmp(getenv("S375_TEST_ADDR_SIZE"), "1") == 0)))
+            if (quick != 14 && (size != 4 && !((quick == 4 || quick == 12) && size == 1 && getenv("S375_TEST_ADDR_SIZE") && strcmp(getenv("S375_TEST_ADDR_SIZE"), "1") == 0)))
                 return STOP_NOCPU;
 
             status = decode_operands(s, read_byte, &offset, &m, 1);
@@ -2649,6 +2649,12 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
             stack.type = OP_TOS;
             stack.size = 4;
+
+            /* JUMP: transfer directly to the effective address. */
+            if (quick == 4) {
+                s->pc = destination;
+                return SCPE_OK;
+            }
 
             /* JSR: ordinary indirect subroutine call. */
             if (quick == 12) {

@@ -423,3 +423,58 @@ cycle-accurate. Hard disk geometry is currently fixed, and
 complete hardware emulation remains outstanding.
 
 Milestone tag: `s375-unix-harddisk-20261223`
+
+
+### Native C development environment — December 24, 2026
+
+The original RELEASE 4 SYMMETRIX operating system now supports
+native C software development using recovered historical
+Symmetric development tools.
+
+The original compiler, preprocessor, assembler, linker,
+startup object, C runtime library, and headers were installed
+on the emulated hard disk mounted as /usr.
+
+Software was transferred using a read-only raw WD disk image
+containing a historical-format tar archive, extracted by the
+original UNIX tar utility.
+
+Additional emulator development included implementation of
+the NS32016 Format 3 indirect JUMP instruction, including
+provisional compatibility with the byte-sized encoding
+encountered in the recovered Symmetric C compiler.
+
+The original toolchain successfully compiled, linked, and
+executed a newly written C program:
+
+    # cc -o hello-c hello.c && ./hello-c
+    Hello from the Symmetric 375!
+
+An outdated C library archive timestamp was corrected using
+a native C utility, allowing the original linker to use the
+existing archive symbol table without warnings.
+
+Further native software development milestones included:
+
+- Compilation of the recovered original ranlib utility.
+- Compilation and indexing of the original termcap library.
+- Compilation of all 17 recovered math library C source files.
+- Creation and indexing of native libtermcap.a and libm.a archives.
+- Compilation and linking of the original 1983 BSD Snake game.
+- Successful launch of its full-screen terminal interface
+  using VT100 terminal capabilities.
+
+These were native builds performed inside the emulated
+historical operating system, not cross-compilation on Linux.
+
+No modifications to the original Snake source were required.
+The library builds used unprofiled, unoptimized objects.
+Complete application behavior and floating-point accuracy
+have not yet been exhaustively validated.
+
+The original monitor firmware and canonical rescue floppy
+remain unchanged. Recovered software, application source code,
+compiled application binaries, and development disk images
+are maintained separately from this emulator repository.
+
+Milestone tag: `s375-native-development-20261224`
