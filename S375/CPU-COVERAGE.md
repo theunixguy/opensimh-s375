@@ -349,3 +349,25 @@ not establish complete NS32016 hardware conformance.
 
 Original UNIX kernels, firmware and disk images were not
 modified during this development milestone.
+
+### Architectural divide-by-zero exceptions — 2026-12-25
+
+Implemented NS32016 DVZ exception vector 6 for all byte,
+word and doubleword forms of DIV, MOD, QUO, REM and DEI.
+
+Validation:
+- 30 register-operand tests in supervisor and user modes.
+- 10 stack-operand tests in supervisor and user modes.
+- Original PC, PSR, MOD and register preservation.
+- Supervisor exception stack construction.
+- Stack operand rollback.
+- RETT and successful instruction retry.
+- Diagnostic, supervisor call, MMU abort and MEI regressions.
+
+All 40 new test cases and four related suites passed.
+
+Reference: National Semiconductor NS32016 documentation,
+sections 3.8 and 3.8.7.2.
+
+Remaining limitations include extended division destination
+modes, quotient overflow and general MMU restartability.

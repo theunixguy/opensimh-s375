@@ -939,7 +939,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
                                   NS32016_VALIDATE validate,
                                   NS32016_READ user_read,
                                   NS32016_WRITE user_write,
-                                  uint8 prefix, unsigned offset)
+                                  uint8 prefix, unsigned offset,
+                                  unsigned *trap_vector)
 {
     uint8 lo, hi;
     uint16 word;
@@ -1957,9 +1958,16 @@ static t_stat extended_instruction(NS32016_STATE *s,
         dividend = size == 1 ? (int8)b :
                    size == 2 ? (int16)b : (int32)b;
 
-        /* Divide-by-zero exception delivery is not implemented yet. */
-        if (divisor == 0)
-            return STOP_NOCPU;
+        /*
+         * NS32016 DVZ exception, vector 6.
+         * ns32016_step discards the tentative CPU state,
+         * restoring the original PC, PSR and stack pointer
+         * before entering the architectural exception handler.
+         */
+        if (divisor == 0) {
+            *trap_vector = 6;
+            return SCPE_OK;
+        }
 
         quotient = dividend / divisor;
         remainder = dividend % divisor;
@@ -2470,8 +2478,11 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        if (!a)
-            return STOP_NOCPU;
+        /* Extended integer division uses the same DVZ trap. */
+        if (!a) {
+            *trap_vector = 6;
+            return SCPE_OK;
+        }
 
         reg = m[1].gen;
         mask = mask_for(size);
@@ -2871,11 +2882,11 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
     if (op == 0x3e || op == 0xbe)
         return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
-                                    op, offset);
+                                    op, offset, trap_vector);
 
     if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e || op == 0xee || op == 0x6e || op == 0xae || op == 0x2e)
         return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
-                                    op, offset);
+                                    op, offset, trap_vector);
 
     if ((op & 3) == 2)
         return STOP_NOCPU;
