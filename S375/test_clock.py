@@ -3,6 +3,7 @@
 """Secondary DUART counter/timer regression tests."""
 
 import subprocess
+import os
 from pathlib import Path
 
 SIM = Path(__file__).resolve().parent.parent / "BIN/s375"
@@ -71,6 +72,8 @@ output = subprocess.run(
     text=True,
     capture_output=True,
     timeout=15,
+    env={**os.environ, "S375_TEST_CLOCK_STEPS": "1"},
+
     check=True
 ).stdout
 

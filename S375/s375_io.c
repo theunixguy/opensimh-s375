@@ -6,6 +6,8 @@
  */
 
 #include "s375_io.h"
+#include "sim_timer.h"
+#include "s375_en.h"
 #include "sim_console.h"
 
 #ifdef _WIN32
@@ -14,8 +16,6 @@
 #include <unistd.h>
 #endif
 
-#define LANCE_BASE 0x900200u
-#define LANCE_CSR0_STOP 0x0004u
 
 /* Monitor 1.11 physical SCSI controller registers. */
 #define SCSI_BASE 0xfff000u
@@ -67,9 +67,26 @@ static t_addr duart_canonical_address(t_addr addr)
  * Register programming verified against original kernel.
  * Timing is provisional, not cycle accurate.
  */
-#define CLOCK_BASE    0xfff600u
+#define CLOCK_BASE        0xfff600u
+#define CLOCK_LEGACY_BASE 0xc00000u
+
+/* Secondary DUART physical mapping used by the 1986 kernel. */
+#define CLOCK_ADDRESS(a) \
+    (((a) >= CLOCK_BASE && (a) < CLOCK_BASE + 32) || \
+     ((a) >= CLOCK_LEGACY_BASE && (a) < CLOCK_LEGACY_BASE + 32))
+
+static t_addr clock_canonical_address(t_addr addr)
+{
+    if (addr >= CLOCK_LEGACY_BASE &&
+        addr < CLOCK_LEGACY_BASE + 32)
+        return CLOCK_BASE + (addr - CLOCK_LEGACY_BASE);
+
+    return addr;
+}
+
 #define CLOCK_CNT_INT 0x08u
 #define CLOCK_DIVIDER 16u
+#define CLOCK_COUNTER_HZ 230400u
 
 static uint8 clock_acr;
 static uint8 clock_imr;
@@ -78,14 +95,81 @@ static uint16 clock_reload;
 static uint32 clock_counter;
 static unsigned clock_divider;
 static t_bool clock_running;
+static t_bool clock_step_mode;
+
+/*
+ * Secondary DUART counter expiration.
+ *
+ * The recovered Symmetric clock driver specifies a
+ * 3.6864 MHz crystal divided by 16.
+ *
+ * Normal operation schedules a one-shot expiration through
+ * OpenSIMH's calibrated microsecond event scheduler.
+ */
+
+static t_stat clock_service(UNIT *uptr)
+{
+    if (clock_running && !clock_step_mode) {
+        clock_counter = 0;
+        clock_isr |= CLOCK_CNT_INT;
+        clock_running = FALSE;
+    }
+
+    return SCPE_OK;
+}
+
+static UNIT clock_unit = {
+    UDATA(clock_service, 0, 0)
+};
+
+DEVICE clk_dev = {
+    .name = "CLK",
+    .units = &clock_unit,
+    .numunits = 1,
+    .aradix = 16,
+    .awidth = 16,
+    .aincr = 1,
+    .dradix = 16,
+    .dwidth = 16
+};
+
+/*
+ * Convert the remaining scheduled time back into
+ * hardware counter ticks for counter-register reads.
+ */
+
+static uint32 clock_remaining(void)
+{
+    double usecs;
+    uint32 remaining;
+
+    if (!clock_running || clock_step_mode)
+        return clock_counter;
+
+    usecs = sim_activate_time_usecs(&clock_unit);
+
+    if (usecs <= 0)
+        return 0;
+
+    remaining = (uint32)(
+        usecs * CLOCK_COUNTER_HZ / 1000000.0 + 0.999999
+    );
+
+    if (remaining > clock_counter)
+        remaining = clock_counter;
+
+    return remaining;
+}
+
 
 static void wd_tick(void);
 
 void s375_clock_tick(void)
 {
+    s375_en_tick();
     wd_tick();
 
-    if (!clock_running)
+    if (!clock_running || !clock_step_mode)
         return;
 
     if (++clock_divider < CLOCK_DIVIDER)
@@ -112,22 +196,37 @@ static t_stat clock_read(t_addr addr, uint8 *value)
         break;
 
     case 0x0c:
-        *value = (uint8)(clock_counter >> 8);
+        *value = (uint8)(clock_remaining() >> 8);
         break;
 
     case 0x0e:
-        *value = (uint8)clock_counter;
+        *value = (uint8)clock_remaining();
         break;
 
     case 0x1c:
+        sim_cancel(&clock_unit);
+
         clock_counter = clock_reload ?
                         clock_reload : 65536u;
         clock_divider = 0;
         clock_running = TRUE;
         *value = 0;
+
+        if (!clock_step_mode) {
+            uint32 usecs = (uint32)(
+                ((t_uint64)clock_counter * 1000000u +
+                 CLOCK_COUNTER_HZ - 1u) /
+                 CLOCK_COUNTER_HZ
+            );
+
+            return sim_activate_after(&clock_unit, usecs);
+        }
+
         break;
 
     case 0x1e:
+        clock_counter = clock_remaining();
+        sim_cancel(&clock_unit);
         clock_running = FALSE;
         clock_isr &= ~CLOCK_CNT_INT;
         *value = 0;
@@ -168,8 +267,6 @@ static t_stat clock_write(t_addr addr, uint8 value)
     return SCPE_OK;
 }
 
-static uint16 lance_rap;
-static uint16 lance_csr0;
 
 /*
  * Preliminary WD33C93 indirect register interface.
@@ -190,7 +287,6 @@ static void scsi_reset_command(void)
 
     scsi_aux = SCSI_ASR_INT;
 }
-static uint16 lance_csr3;
 
 static uint8 duart_regs[16];
 static uint8 duart_mr[2];
@@ -611,6 +707,12 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
 
 void s375_io_reset(void)
 {
+    sim_cancel(&clock_unit);
+
+    clock_step_mode =
+        getenv("S375_TEST_CLOCK_STEPS") != NULL &&
+        strcmp(getenv("S375_TEST_CLOCK_STEPS"), "1") == 0;
+
     clock_acr = 0;
     clock_imr = 0;
     clock_isr = 0;
@@ -619,13 +721,11 @@ void s375_io_reset(void)
     clock_divider = 0;
     clock_running = FALSE;
 
-    lance_rap = 0;
-    lance_csr0 = LANCE_CSR0_STOP;
+    s375_en_reset();
     scsi_select = 0;
     scsi_aux = 0;
     memset(scsi_regs, 0, sizeof(scsi_regs));
     cp_usart_control = 0;
-    lance_csr3 = 0;
     wd_controller_reset();
 
     memset(duart_regs, 0, sizeof(duart_regs));
@@ -643,11 +743,11 @@ void s375_io_reset(void)
 
 int s375_io_mapped(t_addr addr)
 {
-    if (addr >= CLOCK_BASE && addr < CLOCK_BASE + 32)
+    if (CLOCK_ADDRESS(addr))
         return TRUE;
 
     return (addr == CP_USART_CONTROL) ||
-           (addr >= LANCE_BASE && addr < LANCE_BASE + 4) ||
+           s375_en_mapped(addr) ||
            (addr >= SCSI_BASE && addr < SCSI_BASE + 4) ||
            DUART_ADDRESS(addr) ||
            WD_ADDRESS(addr);
@@ -657,8 +757,8 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
 {
     unsigned reg;
 
-    if (addr >= CLOCK_BASE && addr < CLOCK_BASE + 32)
-        return clock_read(addr, value);
+    if (CLOCK_ADDRESS(addr))
+        return clock_read(clock_canonical_address(addr), value);
 
     if (addr == CP_USART_CONTROL) {
         *value = cp_usart_control;
@@ -669,22 +769,8 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
     if WD_ADDRESS(addr)
         return wd_port_read(addr, value);
 
-    if (addr >= LANCE_BASE && addr < LANCE_BASE + 4) {
-        unsigned offset = addr - LANCE_BASE;
-        uint16 word;
-
-        if (offset >= 2)
-            word = lance_rap;
-        else if (lance_rap == 0)
-            word = lance_csr0;
-        else if (lance_rap == 3)
-            word = lance_csr3;
-        else
-            return STOP_HW;
-
-        *value = (uint8)(word >> ((offset & 1) * 8));
-        return SCPE_OK;
-    }
+    if (s375_en_mapped(addr))
+        return s375_en_read(addr, value);
 
     if (addr >= SCSI_BASE && addr < SCSI_BASE + 4) {
         if (addr == SCSI_BASE) {
@@ -778,8 +864,8 @@ t_stat s375_io_write(t_addr addr, uint8 value)
 {
     unsigned reg;
 
-    if (addr >= CLOCK_BASE && addr < CLOCK_BASE + 32)
-        return clock_write(addr, value);
+    if (CLOCK_ADDRESS(addr))
+        return clock_write(clock_canonical_address(addr), value);
 
     if (addr == CP_USART_CONTROL) {
         cp_usart_control = value;
@@ -790,35 +876,8 @@ t_stat s375_io_write(t_addr addr, uint8 value)
     if WD_ADDRESS(addr)
         return wd_port_write(addr, value);
 
-    if (addr >= LANCE_BASE && addr < LANCE_BASE + 4) {
-        unsigned offset = addr - LANCE_BASE;
-        unsigned shift = (offset & 1) * 8;
-        uint16 *word;
-
-        if (offset >= 2)
-            word = &lance_rap;
-        else if (lance_rap == 0) {
-            /*
-             * Support STOP only. INIT, START and transmit
-             * demand remain unimplemented.
-             */
-            if ((offset == 0 && value == LANCE_CSR0_STOP) ||
-                (offset == 1 && value == 0)) {
-                lance_csr0 = LANCE_CSR0_STOP;
-                return SCPE_OK;
-            }
-
-            return STOP_HW;
-        } else if (lance_rap == 3)
-            word = &lance_csr3;
-        else
-            return STOP_HW;
-
-        *word = (*word & ~(0xffu << shift)) |
-                ((uint16)value << shift);
-
-        return SCPE_OK;
-    }
+    if (s375_en_mapped(addr))
+        return s375_en_write(addr, value);
 
     if (addr >= SCSI_BASE && addr < SCSI_BASE + 4) {
         if (addr == SCSI_BASE) {

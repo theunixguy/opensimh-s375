@@ -213,6 +213,10 @@ else
     BESM6_BUILD = true
   endif
 endif
+# building the Symmetric 375 could use networking support
+ifneq (,$(findstring s375,${MAKECMDGOALS}))
+  NETWORK_USEFUL = true
+endif
 # someone may want to explicitly build simulators without network support
 ifneq ($(NONETWORK),)
   NETWORK_USEFUL =
@@ -3065,12 +3069,12 @@ ${BIN}frontpaneltest${EXE} : frontpanel/FrontPanelTest.c sim_sock.c sim_frontpan
 
 # Symmetric 375 simulator
 S375D = ${SIMHD}/S375
-S375_SRC = ${S375D}/s375_cpu.c ${S375D}/s375_sys.c ${S375D}/s375_mem.c ${S375D}/ns32016_core.c ${S375D}/s375_io.c
-S375_OPT = -DUSE_INT64 -DUSE_ADDR64 -I ${S375D}
+S375_SRC = ${S375D}/s375_cpu.c ${S375D}/s375_sys.c ${S375D}/s375_mem.c ${S375D}/ns32016_core.c ${S375D}/s375_io.c ${S375D}/s375_en.c
+S375_OPT = -DUSE_INT64 -DUSE_ADDR64 -I ${S375D} ${NETWORK_OPT}
 
 .PHONY: s375
 s375 : ${BIN}s375${EXE}
 
-${BIN}s375${EXE} : ${S375_SRC} ${S375D}/s375_defs.h ${S375D}/ns32016_core.h ${S375D}/s375_io.h ${SIM}
+${BIN}s375${EXE} : ${S375_SRC} ${S375D}/s375_defs.h ${S375D}/ns32016_core.h ${S375D}/s375_io.h ${S375D}/s375_en.h ${SIM}
 	${MKDIRBIN}
 	${CC} ${S375_SRC} ${SIM} ${S375_OPT} ${CC_OUTSPEC} ${LDFLAGS}

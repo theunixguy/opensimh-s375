@@ -561,3 +561,241 @@ unchanged. System disk images and recovered historical
 software are maintained separately from this repository.
 
 Milestone tag: `s375-native-multiuser-20261225`
+
+
+### Historical kernel compatibility — December 25, 2026
+
+Two recovered Symmetrix UNIX kernel generations now boot
+using the original Monitor 1.11 firmware:
+
+- Kernel build 184, July 14, 1986.
+- Kernel build 461, June 28, 1987.
+
+Both kernels have been verified to reach multiuser login,
+mount their filesystems, and compile and execute native
+C programs.
+
+Support for the older kernel includes the historical
+secondary DUART physical address at 0xc00000, alongside
+the later clock mapping at 0xfff600.
+
+The interrupt status register at 0xfffe00 returns the
+eligible interrupt vector, or 0x1f when no interrupt
+is pending.
+
+Kernel 184 reports 2048 KiB of memory. Recovered source
+identifies a 0x200000 memory-sizing limit. Kernel 461
+reports 7232 KiB on the same emulator.
+
+The older software interrupt model is selected with:
+
+    S375_LEGACY_SOFTNET=1
+
+The 1987 interrupt model remains the default.
+
+### Native Ethernet networking — December 25, 2026
+
+A preliminary AMD Am7990 LANCE-compatible Ethernet
+controller is implemented at physical address 0x900200.
+
+Implemented features:
+
+- Register address and control/status registers.
+- Original driver discovery and CSR3 masking.
+- Initialization-block DMA with 24-bit physical addresses.
+- Transmit and receive descriptor rings.
+- Single-descriptor frame DMA and ownership handling.
+- Minimum Ethernet frame padding.
+- Ethernet CRC-32 generation and internal loopback.
+- Receive and transmit completion status.
+- DMA bounds checking and disconnected-backend errors.
+- Ethernet hardware interrupt vector 0x12.
+- Deferred network software interrupt vector 0x15.
+
+The new controller is implemented in s375_en.c and
+s375_en.h and uses OpenSIMH's existing sim_ether backend.
+
+The Makefile identifies s375 as a network-capable simulator,
+enabling standard OpenSIMH networking build options.
+
+The tested Linux build advertises PCAP, TAP and SLiRP.
+Live Symmetrix networking has been verified through TAP.
+PCAP and SLiRP operation remain untested.
+
+Example SIMH configuration:
+
+    load -r ./s375-monitor-1.11.bin
+    attach -w wd0 ./s375-system.img
+    attach en tap:tap42bsd
+    boot cpu
+
+The EN device supports standard SIMH attachment commands:
+
+    show en
+    attach en tap:tap42bsd
+    detach en
+
+### Historical software network interrupts
+
+Recovered July 1986 source identifies bit 3 as the
+software interrupt request and bit 0 as its mask.
+The kernel uses needsoft to preserve pending requests
+across priority changes.
+
+Examination of original kernel 461 revealed a different
+mechanism:
+
+    _setsoftnet at 0x07b2:
+        MOVB $0x09,@0xfffe00
+        RET 0
+
+    vnet handler at 0x0262:
+        MOVB $0x08,@0xfffe00
+
+The corresponding original instruction bytes are:
+
+    07b2: 54 a5 09 c0 ff fe 00 12 00
+    0262: 54 a5 08 c0 ff fe 00
+
+The emulator models these commands as setting and
+clearing a separate software interrupt request latch.
+
+Ordinary hardware priority changes preserve this latch.
+
+This interpretation restored deferred IP processing
+under kernel 461 without modifying the original kernel.
+
+The exact physical hardware revision introducing this
+behavior and the underlying circuitry remain unverified.
+
+### Verified live network operation
+
+On December 25, 2026, the original unmodified 1987
+Symmetrix UNIX kernel exchanged Ethernet traffic with
+a modern Ubuntu Linux host.
+
+Test configuration:
+
+- Linux interface: tap42bsd.
+- Linux address: 192.168.242.1/24.
+- Symmetrix address: 192.168.242.2/24.
+- Original kernel: 4.2 BSD UNIX #461.
+- Original firmware: Monitor 1.11.
+
+Verified operation:
+
+- Ethernet hardware discovery.
+- Bidirectional packet DMA and Ethernet transfers.
+- Successful ARP request and response.
+- Successful IPv4 and ICMP communication.
+- Five ICMP packets transmitted and five received.
+- Zero percent packet loss.
+- Average round-trip latency of 1.272 milliseconds.
+- TCP connection establishment.
+- Original inetd and telnetd operation.
+- Successful interactive remote root login.
+- Execution of original UNIX utilities over Telnet.
+
+The first live test established working ARP but queued
+IP packets without processing them. Examination of
+kernel memory identified 38 pending packets in the IP
+receive queue and a missing software interrupt request.
+
+Implementation of the later software interrupt latch
+resolved this problem.
+
+No replacement TCP/IP stack, modified historical kernel,
+or replacement Ethernet driver was required.
+
+### Automatic networking startup
+
+The test installation uses /etc/netaddr to store its
+IPv4 address. Its /etc/rc contains:
+
+    #!/bin/sh
+    /etc/mount -a
+    if test -s /etc/netaddr; then /etc/ifconfig en0 `cat /etc/netaddr` up && /etc/inetd; fi
+
+Original inetd configuration syntax is retained:
+
+    telnet stream tcp nowait /etc/telnetd telnetd
+
+Pseudo-terminal device pairs ttyp0 through ttyp9 and
+ptyp0 through ptyp9 use the historical major and minor
+device numbers recovered from the original MAKEDEV:
+
+- Terminal slave: character major 4.
+- Terminal master: character major 5.
+- Minor numbers: 0 through 9.
+
+Automatic Ethernet configuration and inetd startup
+were verified after a complete shutdown and restart.
+
+The historical test installation permits passwordless
+root login and uses unencrypted Telnet. It must be kept
+on a controlled, isolated network.
+
+### Calibrated system clock
+
+The secondary DUART timer now uses OpenSIMH microsecond
+event scheduling instead of relying solely on executed
+instruction counts.
+
+The timer frequency follows the recovered original
+Symmetric clock-driver documentation:
+
+- Crystal: 3.6864 MHz.
+- Divider: 16.
+- Counter frequency: 230400 Hz.
+- Historical reload value: 0x0ee9.
+
+The original login program's nominal 60-second timeout
+was measured as 7.448 seconds before the change and
+61.600 seconds afterward, including TCP connection
+setup and termination.
+
+This provides approximately real-time guest timekeeping.
+
+It is not CPU throttling or cycle-accurate emulation.
+
+Deterministic instruction-based timing remains available
+for regression testing:
+
+    S375_TEST_CLOCK_STEPS=1
+
+### Outstanding network limitations
+
+- Complete LANCE descriptor chaining and filtering.
+- Verification of MAC address provisioning.
+- Live PCAP and SLiRP testing.
+- Complete interrupt-controller hardware verification.
+- Cycle-accurate CPU and peripheral timing.
+- Historical login accounting and userland restoration.
+- Live Ethernet traffic under the 1986 kernel.
+- Native kernel compilation and installation.
+
+Kernel 461 reported a MAC address of c0:00:00:bf:00:00.
+Its origin has not been established and this address
+should not be considered a verified physical-machine
+Ethernet address.
+
+Kernel 184 passed boot, filesystem, Ethernet discovery
+and native C compilation regressions using the older
+software interrupt compatibility model.
+
+Live networking under kernel 184 remains unverified.
+
+### Network-enabled system checkpoint
+
+Local checkpoint:
+
+    s375-system-telnetbase.img
+
+SHA-256:
+
+    ab314362f52afd93104ac9909021bd0f6556610ae92d335c5ed63ebedfdb32bb
+
+The historical operating-system disk image and firmware
+are not included in this source repository.
+
+Milestone tag: `s375-unix-network-20261225`

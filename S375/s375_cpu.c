@@ -4,10 +4,14 @@
 #include "s375_defs.h"
 #include "ns32016_core.h"
 #include "s375_io.h"
+#include "s375_en.h"
 
 static NS32016_STATE cpu;
 static uint32 cpu_bootmap;
 static uint8 cpu_ipl;
+static t_bool cpu_softnet_pending;
+static t_bool cpu_softnet_legacy;
+
 static t_bool cpu_mmu_fault_pending;
 static unsigned cpu_mmu_fault_count;
 
@@ -98,6 +102,11 @@ static t_stat cpu_reset(DEVICE *dptr)
     memset(&cpu, 0, sizeof(cpu));
     cpu_bootmap = 0;
     cpu_ipl = 0;
+    cpu_softnet_pending = FALSE;
+    cpu_softnet_legacy =
+        getenv("S375_LEGACY_SOFTNET") != NULL &&
+        strcmp(getenv("S375_LEGACY_SOFTNET"), "1") == 0;
+
     cpu_mmu_fault_pending = FALSE;
     cpu_mmu_fault_count = 0;
     s375_io_reset();
@@ -123,9 +132,64 @@ static t_stat cpu_boot(int32 unit, DEVICE *dptr)
     return SCPE_OK;
 }
 
+
+/*
+ * Historical software network interrupt controller.
+ *
+ * July 1986 kernel:
+ *   Bit 3 requests a software interrupt.
+ *   Bit 0 masks software interrupts.
+ *
+ * June 1987 kernel:
+ *   Write 0x09 to request.
+ *   Write 0x08 to acknowledge.
+ *   Normal priority writes preserve the request latch.
+ *
+ * Later-kernel command semantics are derived from the
+ * original _setsoftnet and vnet machine instructions.
+ */
+static t_bool softnet_irq_pending(void)
+{
+    if (cpu_softnet_legacy)
+        return (cpu_ipl & 0x09u) == 0x08u;
+
+    return cpu_softnet_pending &&
+           ((cpu_ipl & 7u) == 0);
+}
+
 static t_stat cpu_phys_read(t_addr addr, uint8 *value)
 {
-    if (addr == 0x7ffe00u || addr == 0xfffe00u)
+    /*
+     * Interrupt vector status register.
+     * The 1986 kernel's PSR_CRUSH workaround reads this
+     * register and interprets 0x1f as no active interrupt.
+     *
+     * Use the current interrupt arbitration model without
+     * acknowledging or clearing any pending interrupts.
+     */
+    if (addr == 0xfffe00u) {
+        unsigned priority = cpu_ipl & 7u;
+
+        *value = 0x1f;
+
+        if (priority < 6 && s375_clock_irq_pending())
+            *value = 0x11;
+        else if (priority < 5 && s375_en_irq_pending())
+            *value = 0x12;
+        else if (priority < 4 && s375_wd_irq_pending())
+            *value = 0x13;
+        else if (priority < 3 && s375_console_rx_irq_pending())
+            *value = 0x16;
+        else if (priority < 2 && s375_console_tx_irq_pending())
+            *value = 0x17;
+        /* Deferred BSD network interrupt. */
+        else if (softnet_irq_pending())
+            *value = 0x15;
+
+        return SCPE_OK;
+    }
+
+    if (addr == 0x7ffe00u)
         return STOP_HW;
 
     if (cpu_bootmap && addr < S375_ROM_SIZE)
@@ -139,6 +203,19 @@ static t_stat cpu_phys_read(t_addr addr, uint8 *value)
 
 static t_stat cpu_phys_write(t_addr addr, uint8 value)
 {
+
+    /*
+     * The later interrupt controller uses separate
+     * set/reset commands for the software interrupt latch.
+     * These commands do not change the hardware IPL.
+     */
+    if (!cpu_bootmap && !cpu_softnet_legacy &&
+        addr == 0xfffe00u &&
+        (value == 0x08u || value == 0x09u)) {
+        cpu_softnet_pending = (value & 1u) != 0;
+        return SCPE_OK;
+    }
+
     if (addr == 0x7ffe00u && !cpu_bootmap)
         return STOP_HW;
 
@@ -462,6 +539,8 @@ t_stat sim_instr(void)
 
             if (priority < 6 && s375_clock_irq_pending())
                 vector = 0x11;
+            else if (priority < 5 && s375_en_irq_pending())
+                vector = 0x12;
             else if (priority < 4 && s375_wd_irq_pending())
                 vector = 0x13;
             /*
@@ -479,6 +558,9 @@ t_stat sim_instr(void)
             else if (priority < 2 &&
                      s375_console_tx_irq_pending())
                 vector = 0x17;
+            /* Deferred BSD network interrupt. */
+            else if (softnet_irq_pending())
+                vector = 0x15;
 
             if (vector) {
                 status = ns32016_interrupt(&cpu,

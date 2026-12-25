@@ -4,6 +4,8 @@
 #include "s375_defs.h"
 
 extern DEVICE wd_dev;
+extern DEVICE en_dev;
+extern DEVICE clk_dev;
 
 char sim_name[64] = "Symmetric 375";
 
@@ -12,7 +14,7 @@ REG *sim_PC = &cpu_reg[0];
 int32 sim_emax = 1;
 
 DEVICE *sim_devices[] = {
-    &cpu_dev, &wd_dev,
+    &cpu_dev, &wd_dev, &en_dev, &clk_dev,
     NULL
 };
 
