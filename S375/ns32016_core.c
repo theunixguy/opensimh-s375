@@ -1122,6 +1122,46 @@ static t_stat extended_instruction(NS32016_STATE *s,
      * Initially support MSR access with translation disabled.
      * Other MMU functions must not silently succeed.
      */
+
+    /*
+     * Format 8: array index calculation.
+     *
+     * INDEXB, INDEXW, INDEXD.
+     *
+     * R[reg] = R[reg] * (length + 1) + index.
+     *
+     * Length and index are unsigned, zero-extended operands.
+     * The accumulator is always a full 32-bit register.
+     * Processor status flags are unaffected.
+     */
+    if (prefix == 0x2e && (word & 4)) {
+        unsigned reg = (word >> 3) & 7;
+
+        if (size == 3)
+            return STOP_NOCPU;
+
+        m[0].gen = word >> 11;
+        m[1].gen = (word >> 6) & 31;
+        m[0].size = m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[0], TRUE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[1], TRUE, &b);
+        if (status != SCPE_OK)
+            return status;
+
+        s->r[reg] = s->r[reg] * (a + 1u) + b;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     /* Format 8: variable-offset bit-field extraction/insertion. */
     if ((prefix == 0x2e || prefix == 0xae) && !(word & 4)) {
         t_bool insert = prefix == 0xae;
@@ -1293,8 +1333,10 @@ static t_stat extended_instruction(NS32016_STATE *s,
 
         if ((s->psr & PSR_U) || !(s->cfg & 4) ||
             size != 4 ||
-            (mmureg != 0xa && mmureg != 0xf &&
-             mmureg != 0xc && mmureg != 0xd))
+            (mmureg != 0x0 && mmureg != 0x1 &&
+             mmureg != 0xa && mmureg != 0xb &&
+             mmureg != 0xc && mmureg != 0xd &&
+             mmureg != 0xf))
             return STOP_NOCPU;
 
         if (operation != 2 && operation != 3)
@@ -1312,7 +1354,22 @@ static t_stat extended_instruction(NS32016_STATE *s,
             if (status != SCPE_OK)
                 return status;
 
-            if (mmureg == 0xc || mmureg == 0xd) {
+            /*
+             * NS32082 sections 3.5 and 3.6.
+             * BPR0: bits 24 and 25 unimplemented.
+             * BPR1: bits 24, 25 and 26 unimplemented.
+             * BCNT: low 24 bits implemented.
+             *
+             * Register access only. Breakpoint event detection
+             * and counter decrement are not implemented yet.
+             */
+            if (mmureg == 0x0) {
+                s->bpr[0] = a & 0xfcffffffu;
+            } else if (mmureg == 0x1) {
+                s->bpr[1] = a & 0xf8ffffffu;
+            } else if (mmureg == 0xb) {
+                s->bcnt = a & 0x00ffffffu;
+            } else if (mmureg == 0xc || mmureg == 0xd) {
                 s->ptb[mmureg - 0xc] = a & 0xfffffc00u;
             } else if (mmureg == 0xf) {
                 /*
@@ -1334,6 +1391,9 @@ static t_stat extended_instruction(NS32016_STATE *s,
         } else {
             status = operand_write(s, read_byte, write_byte,
                                    &m[0], TRUE,
+                                   mmureg == 0x0 ? s->bpr[0] :
+                                   mmureg == 0x1 ? s->bpr[1] :
+                                   mmureg == 0xb ? s->bcnt :
                                    mmureg == 0xf ? s->eia :
                                    mmureg == 0xc ? s->ptb[0] :
                                    mmureg == 0xd ? s->ptb[1] :
@@ -1785,9 +1845,21 @@ static t_stat extended_instruction(NS32016_STATE *s,
         return SCPE_OK;
     }
 
-    /* Format 6: clear, set and invert bits. */
+    /*
+     * Format 6: clear, set and invert bits.
+     *
+     * CBITI and SBITI share the architectural behavior
+     * of CBIT and SBIT, with an additional hardware
+     * interlocked bus operation on the original CPU.
+     *
+     * The current single-CPU simulator executes this
+     * read-modify-write sequence within one instruction.
+     * External ILO pin timing is not modeled.
+     */
     if (prefix == 0x4e &&
-        (operation == 2 || operation == 6 || operation == 14)) {
+        (operation == 2 || operation == 3 ||
+         operation == 6 || operation == 7 ||
+         operation == 14)) {
         int32 bit_offset, byte_offset;
         uint32 bitmask;
         uint32 original;
@@ -1835,10 +1907,12 @@ static t_stat extended_instruction(NS32016_STATE *s,
             s->psr &= ~PSR_F;
 
         switch (operation) {
-        case 2:
+        case 2:     /* CBIT */
+        case 3:     /* CBITI */
             result = original & ~bitmask;
             break;
-        case 6:
+        case 6:     /* SBIT */
+        case 7:     /* SBITI */
             result = original | bitmask;
             break;
         default:
@@ -1961,6 +2035,86 @@ static t_stat extended_instruction(NS32016_STATE *s,
         return SCPE_OK;
     }
 
+
+    /*
+     * Format 6: packed decimal arithmetic.
+     *
+     * ADDPB, ADDPW, ADDPD.
+     * SUBPB, SUBPW, SUBPD.
+     *
+     * Two decimal digits per byte. Carry and borrow
+     * propagate between digits and through PSR_C.
+     * PSR_F is cleared; other flags are preserved.
+     */
+    if (prefix == 0x4e &&
+        (operation == 11 || operation == 15)) {
+        unsigned i, carry;
+        t_bool subtract = operation == 11;
+
+        m[0].size = m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[0], TRUE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        if (status != SCPE_OK)
+            return status;
+
+        carry = (s->psr & PSR_C) != 0;
+        result = 0;
+
+        for (i = 0; i < size * 2; ++i) {
+            unsigned src_digit = (a >> (i * 4)) & 15u;
+            unsigned dst_digit = (b >> (i * 4)) & 15u;
+            int digit;
+
+            /*
+             * Nondecimal digit behavior is not yet
+             * verified against original hardware.
+             */
+            if (src_digit > 9 || dst_digit > 9)
+                return STOP_NOCPU;
+
+            if (subtract) {
+                digit = (int)dst_digit -
+                        (int)src_digit - (int)carry;
+
+                carry = digit < 0;
+
+                if (carry)
+                    digit += 10;
+            } else {
+                digit = (int)(src_digit +
+                              dst_digit + carry);
+
+                carry = digit >= 10;
+
+                if (carry)
+                    digit -= 10;
+            }
+
+            result |= (uint32)digit << (i * 4);
+        }
+
+        status = operand_write(s, read_byte, write_byte,
+                               &m[1], FALSE, result);
+        if (status != SCPE_OK)
+            return status;
+
+        s->psr &= ~(PSR_C | PSR_F);
+
+        if (carry)
+            s->psr |= PSR_C;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     /* Format 6: rotate byte, word or doubleword. */
     if (prefix == 0x4e && operation == 0) {
         m[0].size = 1;
@@ -1991,6 +2145,68 @@ static t_stat extended_instruction(NS32016_STATE *s,
                                &m[1], FALSE, result);
         if (status != SCPE_OK)
             return status;
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
+
+    /*
+     * Format 7: compare multiple consecutive memory elements.
+     *
+     * CMPMB, CMPMW, CMPMD.
+     * Encoded block length is (element count * size) - 1.
+     * Maximum documented block size is 16 bytes.
+     *
+     * Compare in ascending address order, stopping at the
+     * first unequal element. Only N, L and Z are modified.
+     */
+    if (prefix == 0xce && operation == 1) {
+        uint32 src, dst;
+        int32 length;
+        unsigned count, i;
+
+        m[0].size = m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        status = effective_address(s, read_byte, &m[0], &src);
+        if (status != SCPE_OK)
+            return status;
+
+        status = effective_address(s, read_byte, &m[1], &dst);
+        if (status != SCPE_OK)
+            return status;
+
+        status = displacement(s, read_byte, &offset, &length);
+        if (status != SCPE_OK)
+            return status;
+
+        if (length < 0 || length >= 16 ||
+            ((unsigned)length + 1) % size != 0)
+            return STOP_NOCPU;
+
+        count = ((unsigned)length + 1) / size;
+
+        for (i = 0; i < count; ++i) {
+            status = read_le(read_byte, src, size, &a);
+            if (status != SCPE_OK)
+                return status;
+
+            status = read_le(read_byte, dst, size, &b);
+            if (status != SCPE_OK)
+                return status;
+
+            compare(s, size, a, b);
+
+            if (a != b)
+                break;
+
+            src += size;
+            dst += size;
+        }
 
         s->pc += offset;
         return SCPE_OK;
@@ -2158,6 +2374,81 @@ static t_stat extended_instruction(NS32016_STATE *s,
         return SCPE_OK;
     }
 
+
+    /*
+     * Format 7: unsigned extended multiplication.
+     *
+     * MEIB, MEIW, MEID.
+     *
+     * Multiply two unsigned integers, producing a result
+     * twice the operand width.
+     *
+     * Register destinations use an even/odd register pair.
+     * Memory destinations contain the low-order half first.
+     * TOS destinations require preallocated result space.
+     */
+    if (prefix == 0xce && operation == 9) {
+        unsigned reg;
+        uint32 mask, low, high, addr;
+        t_uint64 product;
+
+        m[0].size = m[1].size = size;
+
+        status = decode_operands(s, read_byte, &offset, m, 2);
+        if (status != SCPE_OK)
+            return status;
+
+        if (m[1].type == OP_IMM)
+            return STOP_NOCPU;
+
+        if (m[1].type == OP_REG && (m[1].gen & 1))
+            return STOP_NOCPU;
+
+        mask = mask_for(size);
+
+        status = operand_read(s, read_byte, &m[0], TRUE, &a);
+        if (status != SCPE_OK)
+            return status;
+
+        if (m[1].type == OP_REG) {
+            reg = m[1].gen;
+            b = s->r[reg] & mask;
+        } else {
+            status = effective_address(s, read_byte,
+                                       &m[1], &addr);
+            if (status != SCPE_OK)
+                return status;
+
+            status = read_le(read_byte, addr, size, &b);
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        product = (t_uint64)a * (t_uint64)b;
+
+        low = (uint32)product & mask;
+        high = (uint32)(product >> (size * 8)) & mask;
+
+        if (m[1].type == OP_REG) {
+            s->r[reg] = (s->r[reg] & ~mask) | low;
+
+            s->r[reg + 1] =
+                (s->r[reg + 1] & ~mask) | high;
+        } else {
+            status = write_le(write_byte, addr, size, low);
+            if (status != SCPE_OK)
+                return status;
+
+            status = write_le(write_byte,
+                              addr + size, size, high);
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        s->pc += offset;
+        return SCPE_OK;
+    }
+
     /* Format 7: unsigned extended division.
        Initially support even/odd register pairs only. */
     if (prefix == 0xce && operation == 11) {
@@ -2289,6 +2580,44 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         return SCPE_OK;
     }
 
+
+
+    /*
+     * Format 1: breakpoint trap, architectural vector 8.
+     *
+     * Preserve the address of the BPT instruction itself.
+     */
+    if (op == 0xf2) {
+        *trap_vector = 8;
+        return SCPE_OK;
+    }
+
+    /*
+     * Format 1: conditional flag trap, vector 7.
+     *
+     * Trap when F is set. Otherwise continue execution
+     * at the following instruction.
+     */
+    if (op == 0xd2) {
+        if (s->psr & PSR_F)
+            *trap_vector = 7;
+        else
+            s->pc += offset;
+
+        return SCPE_OK;
+    }
+
+    /*
+     * Format 1: diagnostic instruction.
+     *
+     * DIA repeatedly executes at the same PC.
+     * Unlike WAIT, it does not advance the PC or suspend
+     * normal instruction execution.
+     *
+     * Interrupt arbitration remains in the CPU run loop.
+     */
+    if (op == 0xc2)
+        return SCPE_OK;
 
     /* Format 1: supervisor call, architectural vector 5. */
     if (op == 0xe2) {

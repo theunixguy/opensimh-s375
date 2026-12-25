@@ -24,6 +24,8 @@ typedef struct {
     uint32 msr;
     uint32 eia;
     uint32 ptb[2];
+    uint32 bpr[2];
+    uint32 bcnt;
     uint32 waiting;
 } NS32016_STATE;
 
