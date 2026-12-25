@@ -371,3 +371,34 @@ sections 3.8 and 3.8.7.2.
 
 Remaining limitations include extended division destination
 modes, quotient overflow and general MMU restartability.
+
+### Architectural illegal operation exceptions — 2026-12-25
+
+Implemented ILL exception vector 4 for privileged instructions
+attempted in user mode:
+
+- RETT and RETI.
+- SETCFG.
+- Protected LPR and SPR register accesses.
+- BISPSRW and BICPSRW.
+- LMR, SMR, RDVAL and WRVAL.
+- MOVSU and MOVUS, all operand widths.
+
+Recognized MMU instructions issued with CFG.M disabled now
+generate UND exception vector 10.
+
+Privilege checks precede operand access for protected
+processor-register operations.
+
+Validation:
+- 32 privilege violation test cases.
+- 4 disabled-MMU exception test cases.
+- 4 legitimate user-mode operation test cases.
+- All six related regression suites passed.
+
+Reference:
+- NS32016 documentation, Table 2-2 and section 3.8.7.2.
+- NS32082 documentation, section 3.11.
+
+Unimplemented instructions retain diagnostic simulator stops.
+Custom slave instructions remain outside current coverage.

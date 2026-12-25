@@ -1252,11 +1252,17 @@ static t_stat extended_instruction(NS32016_STATE *s,
         unsigned reg = (word >> 3) & 7;
         uint32 source, destination;
 
-        if ((s->psr & PSR_U) ||
-            !(word & 4) ||
+        if (!(word & 4) ||
             (reg != 1 && reg != 3) ||
-            size == 3 ||
-            !user_read || !user_write)
+            size == 3)
+            return STOP_NOCPU;
+
+        if (s->psr & PSR_U) {
+            *trap_vector = 4;
+            return SCPE_OK;
+        }
+
+        if (!user_read || !user_write)
             return STOP_NOCPU;
 
         m[0].gen = word >> 11;
@@ -1298,6 +1304,35 @@ static t_stat extended_instruction(NS32016_STATE *s,
 
     if (prefix == 0x1e) {
         unsigned mmureg = (word >> 7) & 15;
+        t_bool recognized;
+
+        /*
+         * NS32082 instructions require CFG.M.
+         * A disabled slave instruction set generates UND.
+         * Access to an enabled MMU is privileged.
+         *
+         * Restrict architectural trap delivery to recognized
+         * encodings, leaving unsupported instructions visible.
+         */
+        recognized =
+            ((operation == 0 || operation == 1) && size == 3) ||
+            ((operation == 2 || operation == 3) && size == 4 &&
+             (mmureg == 0x0 || mmureg == 0x1 ||
+              mmureg == 0xa || mmureg == 0xb ||
+              mmureg == 0xc || mmureg == 0xd ||
+              mmureg == 0xf));
+
+        if (recognized) {
+            if (!(s->cfg & 4u)) {
+                *trap_vector = 10;
+                return SCPE_OK;
+            }
+
+            if (s->psr & PSR_U) {
+                *trap_vector = 4;
+                return SCPE_OK;
+            }
+        }
 
         /* RDVAL and WRVAL validate an effective user address. */
         if (operation == 0 || operation == 1) {
@@ -1541,8 +1576,16 @@ static t_stat extended_instruction(NS32016_STATE *s,
             return SCPE_OK;
         }
 
-        if (operation != 2 || (s->psr & PSR_U))
+        if (operation != 2)
             return STOP_NOCPU;
+
+        if (s->psr & PSR_U) {
+            if ((word & ~0x0780u) != 0x000bu)
+                return STOP_NOCPU;
+
+            *trap_vector = 4;
+            return SCPE_OK;
+        }
 
         s->cfg = (word >> 7) & 15;
         s->pc += offset;
@@ -2669,8 +2712,10 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         uint32 return_pc, return_psr, return_mod, return_sb;
         int32 adjustment = 0;
 
-        if (s->psr & PSR_U)
-            return STOP_NOCPU;
+        if (s->psr & PSR_U) {
+            *trap_vector = 4;
+            return SCPE_OK;
+        }
 
         if (op == 0x42) {
             status = displacement(s, read_byte,
@@ -2931,8 +2976,10 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             if (size != 1 && size != 2)
                 return STOP_NOCPU;
 
-            if (size == 2 && (s->psr & PSR_U))
-                return STOP_NOCPU;
+            if (size == 2 && (s->psr & PSR_U)) {
+                *trap_vector = 4;
+                return SCPE_OK;
+            }
 
             m.gen = word >> 11;
             m.size = size;
@@ -3066,6 +3113,20 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             !((quick == 4 && size == 4) || quick == 10 ||
               (quick == 2 && size <= 2)))
             return STOP_NOCPU;
+
+        /*
+         * Protected processor registers and word-sized PSR
+         * modification generate ILL in user mode.
+         * Check before evaluating the general operand.
+         */
+        if (s->psr & PSR_U) {
+            if (((operation == 2 || operation == 6) &&
+                 (quick == 0xd || quick == 0xe)) ||
+                (operation == 7 && quick == 2 && size == 2)) {
+                *trap_vector = 4;
+                return SCPE_OK;
+            }
+        }
 
         m.gen = word >> 11;
         m.size = size;
