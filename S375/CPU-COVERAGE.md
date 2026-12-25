@@ -402,3 +402,34 @@ Reference:
 
 Unimplemented instructions retain diagnostic simulator stops.
 Custom slave instructions remain outside current coverage.
+
+### Architectural processor trace exceptions — 2026-12-25
+
+Implemented NS32016 TRC exception vector 9.
+
+- PSR.T is copied into PSR.P at instruction start.
+- Pending trace exceptions are delivered at instruction boundaries.
+- Trace frames preserve the next instruction address.
+- Higher-priority interrupts retain precedence over trace traps.
+- Synchronous exceptions preserve pending trace state.
+- ABT and TRC exception frames clear pending trace state.
+- RETT and RETI restore saved trace state.
+
+All 11 targeted regression cases passed, including:
+
+- Supervisor and user-mode tracing.
+- Consecutive instruction tracing.
+- Register modification and branch destination preservation.
+- Trace enable and disable behavior.
+- Pending trace without trace enable.
+- SVC and hardware interrupt precedence.
+- Deferred tracing across WAIT and interrupt return.
+
+All seven related regression suites passed.
+
+Reference: National Semiconductor NS32016 documentation,
+sections 3.8.5, 3.8.6 and 3.8.7.
+
+Trace entry is accounted for as a separate simulator execution
+step. MMU fault interactions and interrupted string instruction
+restartability require further validation.

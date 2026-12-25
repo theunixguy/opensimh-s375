@@ -2617,9 +2617,6 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
     uint32 a, b, result;
     t_stat status;
 
-    if (s->psr & PSR_T)
-        return STOP_NOCPU;
-
     status = fetch(s, read_byte, &offset, &op);
     if (status != SCPE_OK)
         return status;
@@ -3482,8 +3479,12 @@ static t_stat exception_entry(NS32016_STATE *s,
     if (hardware && !(s->psr & PSR_I))
         return SCPE_OK;
 
-    /* Abort frames clear the pending trace flag. */
-    if (!hardware && vector == 2)
+    /*
+     * ABT and TRC frames clear pending trace state.
+     * Other exceptions preserve it so tracing resumes
+     * after their service procedures return.
+     */
+    if (!hardware && (vector == 2 || vector == 9))
         frame_psr &= ~PSR_P;
 
     /* All exception processing runs on the supervisor stack. */
@@ -3560,13 +3561,59 @@ t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
 {
     NS32016_STATE next = *s;
     unsigned trap_vector = 0;
-    t_stat status = execute(&next, read_byte, write_byte,
-                            validate, user_read, user_write, &trap_vector);
+    uint16 original_psr = s->psr;
+    t_stat status;
 
-    if (status == SCPE_OK && trap_vector)
+    /*
+     * A pending trace is serviced before the next instruction.
+     * The board has already arbitrated hardware interrupts,
+     * which take priority over the trace exception.
+     *
+     * The live PC is now the next instruction's address.
+     */
+    if (s->psr & PSR_P)
         return exception_entry(s, read_byte, write_byte,
-                               (uint8)trap_vector, FALSE);
+                               9, FALSE);
 
+    /*
+     * At instruction start, copy T into P.
+     * Instructions that modify the PSR may subsequently
+     * change either bit, including RETT and RETI.
+     */
+    next.psr &= ~PSR_P;
+
+    if (next.psr & PSR_T)
+        next.psr |= PSR_P;
+
+    status = execute(&next, read_byte, write_byte,
+                     validate, user_read, user_write,
+                     &trap_vector);
+
+    /*
+     * Synchronous exceptions retain the original instruction
+     * address and register state, but preserve the pending
+     * trace generated at instruction start.
+     */
+    if (status == SCPE_OK && trap_vector) {
+        if (original_psr & PSR_T)
+            s->psr |= PSR_P;
+
+        status = exception_entry(s, read_byte, write_byte,
+                                 (uint8)trap_vector, FALSE);
+
+        if (status != SCPE_OK)
+            s->psr = original_psr;
+
+        return status;
+    }
+
+    /*
+     * Successfully completed instructions commit their
+     * state, including P. A following instruction boundary
+     * delivers TRC unless a higher-priority interrupt occurs.
+     *
+     * Aborted instructions discard their tentative state.
+     */
     if (status == SCPE_OK)
         *s = next;
 
