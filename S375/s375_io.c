@@ -204,6 +204,15 @@ static unsigned duart_rx_count;
 static unsigned duart_poll_divider;
 
 /*
+ * MC2681 MR1 bits 1:0 select five through eight data bits.
+ * The host console transports character data, not parity bits.
+ */
+static uint8 duart_data_mask(void)
+{
+    return (uint8)((1u << (5u + (duart_mr[0] & 3u))) - 1u);
+}
+
+/*
  * Symmetric S375 console interrupt wiring:
  *
  * OP4: channel A receiver ready
@@ -255,7 +264,7 @@ t_stat s375_console_poll(void)
         return c;
 
     if (duart_rx_enabled && duart_rx_count < 3)
-        duart_rx_fifo[duart_rx_count++] = (uint8)c;
+        duart_rx_fifo[duart_rx_count++] = (uint8)c & duart_data_mask();
 
     return SCPE_OK;
 }
@@ -886,7 +895,7 @@ t_stat s375_io_write(t_addr addr, uint8 value)
 
     case 3:
         if (duart_tx_enabled)
-            return sim_putchar(value);
+            return sim_putchar(value & duart_data_mask());
         break;
 
     case 4:

@@ -478,3 +478,86 @@ compiled application binaries, and development disk images
 are maintained separately from this emulator repository.
 
 Milestone tag: `s375-native-development-20261224`
+
+
+### Standalone hard disk boot and multiuser operation — December 25, 2026
+
+A self-contained Symmetric UNIX system disk was constructed
+using the original 72 MiB MiniScribe 6085 geometry.
+
+The disk contains:
+
+- Partition a: root filesystem.
+- Partition b: swap.
+- Partition h: /usr filesystem.
+- Original eight-sector Winchester bootstrap.
+- Original Symmetric disk label and initialized bad-sector tables.
+
+Both filesystems were created and checked using the original
+UNIX mkfs and fsck utilities. The development environment was
+migrated between disks using the original UNIX tar utility
+and native UNIX pipes.
+
+The original Monitor 1.11 firmware successfully boots the
+new hard disk directly using the following SIMH configuration:
+
+    load -r ./s375-monitor-1.11.bin
+    attach -w wd0 ./s375-system.img
+    boot cpu
+
+No rescue floppy, debugger breakpoints, or forced boot register
+values are required for this hard disk boot procedure.
+
+The provisional S375_TEST_ADDR_SIZE compatibility setting
+remains necessary for the current historical software.
+
+Native C compilation was verified after migration to the
+standalone system disk.
+
+Additional recovered UNIX commands and administration utilities
+were installed, including the original getty, login, csh,
+shutdown, configuration and filesystem utilities.
+
+A minimal startup configuration successfully mounts /usr
+from /etc/fstab and permits multiuser console login.
+
+The original login banner is displayed correctly:
+
+    4.2 SYMMETRIX (Amnesiac)
+
+    login:
+
+Initial login output exposed a missing DUART character-width
+implementation. The simulator now honors MR1 data-width
+selection for five, six, seven and eight data bits on both
+transmission and reception.
+
+The historical getty utility generates parity bits in software
+and normally switches into RAW mode before flushing its
+buffered login prompt. A separate gettytab profile using the
+original supported rw capability selects CBREAK mode instead:
+
+    Z|s375console:rw:tc=9600-baud:
+
+The console entry in /etc/ttys is:
+
+    1Zconsole
+
+This resolves the parity-related display corruption without
+modifying the original UNIX binaries.
+
+All four DUART transmit character-width regression tests
+and the existing console interrupt regression tests pass.
+
+Native multiuser shutdown using the original shutdown
+and halt utilities has also been verified.
+
+This milestone does not yet establish complete kernel
+self-hosting, network connectivity, or cycle-accurate
+serial and disk timing.
+
+The original firmware and canonical rescue floppy remain
+unchanged. System disk images and recovered historical
+software are maintained separately from this repository.
+
+Milestone tag: `s375-native-multiuser-20261225`
