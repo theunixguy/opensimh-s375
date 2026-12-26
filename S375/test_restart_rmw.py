@@ -34,7 +34,8 @@ failures = []
 
 
 def run_case(name, low_flags, high_flags, fault_va,
-             traced=False):
+             traced=False, program_hex="43 02 00",
+             expected=EXPECTED):
 
     commands = []
 
@@ -55,8 +56,8 @@ def run_case(name, low_flags, high_flags, fault_va,
     def examine(name):
         commands.append(f"examine {name}")
 
-    # ADDD R0,0(R1)
-    program = bytes.fromhex("43 02 00")
+    # Instruction under test.
+    program = bytes.fromhex(program_hex)
 
     for i, value in enumerate(program):
         deposit(PC+i, value, 1)
@@ -209,7 +210,7 @@ def run_case(name, low_flags, high_flags, fault_va,
     print(f"Original operand:       {ORIGINAL:08X}")
     print(f"Operand after abort:    {before:08X}")
     print(f"Operand after retry:    {after:08X}")
-    print(f"Expected final operand: {EXPECTED:08X}")
+    print(f"Expected final operand: {expected:08X}")
 
     if before != ORIGINAL:
         failures.append(name + ": partial RMW write before abort")
@@ -217,7 +218,7 @@ def run_case(name, low_flags, high_flags, fault_va,
     else:
         print("RMW operand preservation: PASS")
 
-    if after != EXPECTED:
+    if after != expected:
         failures.append(name + ": incorrect result after retry")
         print("Instruction retry: FAIL")
     else:
@@ -275,6 +276,68 @@ run_case(
     "Traced instruction, second page not resident",
     RW, 0, BOUNDARY, traced=True
 )
+
+
+# Extended arithmetic RMW restartability.
+
+extended_cases = [
+    ("ROTD",  "4E 43 02 00", 0x24680020),
+    ("ASHD",  "4E 47 02 00", 0x24680020),
+    ("LSHD",  "4E 57 02 00", 0x24680020),
+
+    ("ADDPD", "4E 7F 02 00", 0x12340011),
+    ("SUBPD", "4E 6F 02 00", 0x12340009),
+
+    ("MULD",
+     "CE 63 A2 00 00 00 03 00",
+     (ORIGINAL * 3) & 0xffffffff),
+
+    ("QUOD",
+     "CE 73 A2 00 00 00 03 00",
+     ORIGINAL // 3),
+
+    ("REMD",
+     "CE 77 A2 00 00 00 03 00",
+     ORIGINAL % 3),
+
+    ("MODD",
+     "CE 7B A2 00 00 00 03 00",
+     ORIGINAL % 3),
+
+    ("DIVD",
+     "CE 7F A2 00 00 00 03 00",
+     ORIGINAL // 3),
+]
+
+for mnemonic, program, result in extended_cases:
+    run_case(
+        mnemonic + ": first page write-protected",
+        RO, RW, TARGET,
+        program_hex=program,
+        expected=result
+    )
+
+    run_case(
+        mnemonic + ": second page not resident",
+        RW, 0, BOUNDARY,
+        program_hex=program,
+        expected=result
+    )
+
+    run_case(
+        mnemonic + ": second page write-protected",
+        RW, RO, BOUNDARY,
+        program_hex=program,
+        expected=result
+    )
+
+    run_case(
+        mnemonic + ": traced instruction, page not resident",
+        RW, 0, BOUNDARY,
+        traced=True,
+        program_hex=program,
+        expected=result
+    )
 
 print("\n=== Restartability summary ===")
 

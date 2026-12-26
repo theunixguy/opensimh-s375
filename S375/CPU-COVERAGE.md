@@ -467,3 +467,28 @@ All eight associated regression suites also passed.
 Extended arithmetic, bit-field operations, floating-point operations,
 multi-write instruction restartability, and precise MMU reference and
 modified-bit timing remain subject to further validation.
+
+### Extended arithmetic restartability
+
+Extended the dedicated RMW access mechanism to Format 6
+and Format 7 single-width arithmetic instructions:
+
+- ROT, ASH, LSH
+- ADDP, SUBP
+- MUL, QUO, REM, MOD, DIV
+
+Expanded test_restart_rmw.py to 44 scenarios covering
+11 doubleword instruction mnemonics.
+
+All scenarios verified destination preservation, MMU
+abort recovery, instruction restart, and faulting
+PC/PSR preservation.
+
+All 11 traced scenarios verified deferred trace delivery
+following successful instruction restart.
+
+Seven related regression suites passed without regression.
+
+Extended-width MEI/DEI destinations, bit-field operations,
+string operations, and floating-point memory operations
+require separate restartability validation.

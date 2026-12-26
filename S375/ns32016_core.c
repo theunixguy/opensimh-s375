@@ -970,6 +970,7 @@ static t_stat extended_instruction(NS32016_STATE *s,
                                   NS32016_VALIDATE validate,
                                   NS32016_READ user_read,
                                   NS32016_WRITE user_write,
+                                  NS32016_RMW_READ rmw_read,
                                   uint8 prefix, unsigned offset,
                                   unsigned *trap_vector)
 {
@@ -2022,7 +2023,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        status = operand_rmw_read(s, read_byte,
+                                  rmw_read, &m[1], &b);
         if (status != SCPE_OK)
             return status;
 
@@ -2081,7 +2083,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        status = operand_rmw_read(s, read_byte,
+                                  rmw_read, &m[1], &b);
         if (status != SCPE_OK)
             return status;
 
@@ -2143,7 +2146,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        status = operand_rmw_read(s, read_byte,
+                                  rmw_read, &m[1], &b);
         if (status != SCPE_OK)
             return status;
 
@@ -2210,7 +2214,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        status = operand_rmw_read(s, read_byte,
+                                  rmw_read, &m[1], &b);
         if (status != SCPE_OK)
             return status;
 
@@ -2441,7 +2446,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        status = operand_rmw_read(s, read_byte,
+                                  rmw_read, &m[1], &b);
         if (status != SCPE_OK)
             return status;
 
@@ -2957,11 +2963,11 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
     if (op == 0x3e || op == 0xbe)
         return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
-                                    op, offset, trap_vector);
+                                    rmw_read, op, offset, trap_vector);
 
     if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e || op == 0xee || op == 0x6e || op == 0xae || op == 0x2e)
         return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
-                                    op, offset, trap_vector);
+                                    rmw_read, op, offset, trap_vector);
 
     if ((op & 3) == 2)
         return STOP_NOCPU;
