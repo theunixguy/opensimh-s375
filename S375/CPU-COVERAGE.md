@@ -548,3 +548,28 @@ choice rather than a cycle-accurate bus transaction model.
 Oversized DEI quotient handling remains unchanged.
 Memory-specific divide-by-zero and stack-destination fault
 cases remain subject to additional validation.
+
+## String instruction restartability
+
+Implemented MMU abort restartability for MOVS, MOVST,
+CMPS, CMPST, SKPS and SKPST.
+
+- Preserve completed string progress in R0, R1 and R2.
+- Resume execution at the faulting string element.
+- Validate the complete destination element before writing.
+- Preserve architectural exception PC and PSR.
+- Defer processor tracing until successful completion.
+- Support forward, backward and translated string operations.
+- Consolidate duplicate string instruction implementations.
+
+Validation:
+- 13 string restartability scenarios passed.
+- 82 existing RMW restartability scenarios passed.
+- All 10 accompanying regression suites passed.
+
+Remaining limitations:
+- Hardware interrupt recognition between individual string
+  elements is not yet implemented.
+- Multiple-transfer and procedure-stack restartability
+  require separate validation.
+- Physical hardware equivalence remains unverified.

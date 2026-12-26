@@ -474,8 +474,9 @@ static t_stat cpu_rmw_read(t_addr addr,
     unsigned i;
     uint8 byte;
 
-    if ((read_size != 1 && read_size != 2 &&
-         read_size != 4 && read_size != 8) ||
+    if ((read_size != 0 && read_size != 1 &&
+         read_size != 2 && read_size != 4 &&
+         read_size != 8) ||
         (write_size != 1 && write_size != 2 &&
          write_size != 4 && write_size != 8) ||
         read_size > write_size)

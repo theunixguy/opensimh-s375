@@ -995,7 +995,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
                                   NS32016_WRITE user_write,
                                   NS32016_RMW_READ rmw_read,
                                   uint8 prefix, unsigned offset,
-                                  unsigned *trap_vector)
+                                  unsigned *trap_vector,
+                                  t_bool *string_progress)
 {
     uint8 lo, hi;
     uint16 word;
@@ -1071,6 +1072,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
                 s->r[1] += width;
                 s->r[2] += width;
             }
+
+            *string_progress = TRUE;
         }
 
         s->pc += offset;
@@ -1086,8 +1089,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
      * U: continue until matching R4.
      */
     if (prefix == 0x0e &&
-        (((word & 0xf87c) == 0 && (word & 0x0780)) ||
-         ((word & 0xf87c) == 0x000c))) {
+        ((word & 0xf87c) == 0 ||
+         (word & 0xf87c) == 0x000c)) {
 
         t_bool skip = (word & 0x003c) == 0x000c;
 
@@ -1139,6 +1142,17 @@ static t_stat extended_instruction(NS32016_STATE *s,
 
             /* SKPS scans without transferring data. */
             if (!skip) {
+                t_uint64 unused;
+
+                if (!rmw_read)
+                    return STOP_NOCPU;
+
+                status = rmw_read(s->r[2] & ADDRESS_MASK,
+                                  0, width, &unused);
+
+                if (status != SCPE_OK)
+                    return status;
+
                 status = write_le(write_byte, s->r[2],
                                   width, element);
 
@@ -1159,6 +1173,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
                 if (!skip)
                     s->r[2] += width;
             }
+
+            *string_progress = TRUE;
         }
 
         s->pc += offset;
@@ -1504,140 +1520,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
         return SCPE_OK;
     }
 
-    /*
-     * Format 5: SKPSi W.
-     * Scan forward while source elements match R4.
-     */
-    if (prefix == 0x0e && (word & 0xfffc) == 0x020c) {
-        unsigned i;
-        uint8 data;
-        uint32 element;
-
-        if (size == 3)
-            return STOP_NOCPU;
-
-        s->psr &= ~PSR_F;
-
-        while (s->r[0]) {
-            element = 0;
-
-            for (i = 0; i < size; ++i) {
-                status = read_byte(
-                    (s->r[1] + i) & ADDRESS_MASK, &data);
-
-                if (status != SCPE_OK)
-                    return status;
-
-                element |= (uint32)data << (i * 8);
-            }
-
-            if (element != (s->r[4] & mask_for(size))) {
-                s->psr |= PSR_F;
-                break;
-            }
-
-            --s->r[0];
-            s->r[1] += size;
-        }
-
-        s->pc += offset;
-        return SCPE_OK;
-    }
-
-    /* SKPSi W: scan forward while matching R4. */
-    if (prefix == 0x0e && (word & 0xfffc) == 0x020c) {
-        unsigned i;
-        uint8 data;
-        uint32 element;
-
-        if (size == 3)
-            return STOP_NOCPU;
-
-        s->psr &= ~PSR_F;
-
-        while (s->r[0]) {
-            element = 0;
-
-            for (i = 0; i < size; ++i) {
-                status = read_byte(
-                    (s->r[1] + i) & ADDRESS_MASK, &data);
-
-                if (status != SCPE_OK)
-                    return status;
-
-                element |= (uint32)data << (i * 8);
-            }
-
-            if (element != (s->r[4] & mask_for(size))) {
-                s->psr |= PSR_F;
-                break;
-            }
-
-            --s->r[0];
-            s->r[1] += size;
-        }
-
-        s->pc += offset;
-        return SCPE_OK;
-    }
-
-    /* Format 5: SETCFG, NS32016 configuration register. */
-    /* Format 5: unoptioned word and doubleword string moves. */
-    if (prefix == 0x0e && (word == 1 || word == 3)) {
-        unsigned i;
-        uint8 data[4];
-
-        s->psr &= ~PSR_F;
-
-        while (s->r[0]) {
-            for (i = 0; i < size; ++i) {
-                status = read_byte(
-                    (s->r[1] + i) & ADDRESS_MASK, &data[i]);
-                if (status != SCPE_OK)
-                    return status;
-            }
-
-            for (i = 0; i < size; ++i) {
-                status = write_byte(
-                    (s->r[2] + i) & ADDRESS_MASK, data[i]);
-                if (status != SCPE_OK)
-                    return status;
-            }
-
-            s->r[1] += size;
-            s->r[2] += size;
-            --s->r[0];
-        }
-
-        s->pc += offset;
-        return SCPE_OK;
-    }
-
+    /* Format 5: SETCFG. */
     if (prefix == 0x0e) {
-        /* MOVSB: forward byte-string transfer without options. */
-        if (word == 0) {
-            uint8 data;
-
-            s->psr &= ~PSR_F;
-
-            while (s->r[0]) {
-                status = read_byte(s->r[1] & ADDRESS_MASK, &data);
-                if (status != SCPE_OK)
-                    return status;
-
-                status = write_byte(s->r[2] & ADDRESS_MASK, data);
-                if (status != SCPE_OK)
-                    return status;
-
-                --s->r[0];
-                ++s->r[1];
-                ++s->r[2];
-            }
-
-            s->pc += offset;
-            return SCPE_OK;
-        }
-
         if (operation != 2)
             return STOP_NOCPU;
 
@@ -2725,7 +2609,8 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
                       NS32016_READ user_read,
                       NS32016_WRITE user_write,
                       NS32016_RMW_READ rmw_read,
-                      unsigned *trap_vector)
+                      unsigned *trap_vector,
+                                  t_bool *string_progress)
 {
     unsigned offset = 0;
     uint8 op, byte;
@@ -3041,11 +2926,13 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
     if (op == 0x3e || op == 0xbe)
         return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
-                                    rmw_read, op, offset, trap_vector);
+                                    rmw_read, op, offset, trap_vector,
+                                    string_progress);
 
     if (op == 0x0e || op == 0x4e || op == 0xce || op == 0x1e || op == 0xee || op == 0x6e || op == 0xae || op == 0x2e)
         return extended_instruction(s, read_byte, write_byte, validate, user_read, user_write,
-                                    rmw_read, op, offset, trap_vector);
+                                    rmw_read, op, offset, trap_vector,
+                                    string_progress);
 
     if ((op & 3) == 2)
         return STOP_NOCPU;
@@ -3687,6 +3574,7 @@ t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
 {
     NS32016_STATE next = *s;
     unsigned trap_vector = 0;
+    t_bool string_progress = FALSE;
     uint16 original_psr = s->psr;
     t_stat status;
 
@@ -3713,7 +3601,7 @@ t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
 
     status = execute(&next, read_byte, write_byte,
                      validate, user_read, user_write,
-                     rmw_read, &trap_vector);
+                     rmw_read, &trap_vector, &string_progress);
 
     /*
      * Synchronous exceptions retain the original instruction
@@ -3738,10 +3626,19 @@ t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
      * state, including P. A following instruction boundary
      * delivers TRC unless a higher-priority interrupt occurs.
      *
-     * Aborted instructions discard their tentative state.
+     * Ordinary aborted instructions discard their
+     * tentative state.
+     *
+     * String instructions preserve completed-element
+     * progress so RETT resumes at the uncompleted element.
      */
-    if (status == SCPE_OK)
+    if (status == SCPE_OK) {
         *s = next;
+    } else if (string_progress) {
+        s->r[0] = next.r[0];
+        s->r[1] = next.r[1];
+        s->r[2] = next.r[2];
+    }
 
     return status;
 }
