@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""NS32016 read-modify-write restartability regression."""
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+SIM = Path(__file__).resolve().parent.parent / "BIN/s375"
+
+PC = 0x1000
+SP = 0x9000
+ABORT = 0x5000
+TRACE = 0x5100
+
+PTB = 0x4000
+TABLE = 0xC000
+
+# A doubleword crossing a 512-byte virtual page boundary.
+TARGET = 0x61FE
+BOUNDARY = 0x6200
+
+# Deliberately use nonidentity physical data mappings.
+LOW_PHYS = 0xA000
+HIGH_PHYS = 0xA200
+
+ORIGINAL = 0x12340010
+EXPECTED = ORIGINAL + 1
+
+RW = 0x07
+RO = 0x01
+
+failures = []
+
+
+def run_case(name, low_flags, high_flags, fault_va,
+             traced=False):
+
+    commands = []
+
+    def deposit(address, value, width):
+        for i in range(width):
+            commands.append(
+                f"deposit {address+i:X} "
+                f"{(value >> (8*i)) & 255:02X}"
+            )
+
+    def register(name, value):
+        commands.append(f"deposit {name} {value:X}")
+
+    def pte(virtual, physical, flags):
+        address = TABLE + ((virtual >> 9) * 4)
+        deposit(address, physical | flags, 4)
+
+    def examine(name):
+        commands.append(f"examine {name}")
+
+    # ADDD R0,0(R1)
+    program = bytes.fromhex("43 02 00")
+
+    for i, value in enumerate(program):
+        deposit(PC+i, value, 1)
+
+    # First-level page-table entry.
+    deposit(PTB, TABLE | RW, 4)
+
+    # Identity-map code, exception handlers, module table
+    # and supervisor exception stack.
+    for page in (
+        0x1000,
+        0x2000,
+        0x2200,
+        0x3000,
+        0x5000,
+        0x8E00,
+    ):
+        pte(page, page, RW)
+
+    # Original module.
+    deposit(0x2000, 0x123456, 4)
+
+    # Abort/trace handler module.
+    deposit(0x2200, 0xABCDEF, 4)
+    deposit(0x2208, ABORT, 4)
+
+    # Architectural vectors 2 and 9.
+    deposit(0x3000 + 2*4, 0x00002200, 4)
+    deposit(0x3000 + 9*4, 0x01002200, 4)
+
+    # RETT 0.
+    deposit(ABORT, 0x42, 1)
+    deposit(ABORT+1, 0, 1)
+
+    # Same instruction at trace handler.
+    deposit(TRACE, 0x42, 1)
+    deposit(TRACE+1, 0, 1)
+
+    # Set the two halves of the doubleword independently.
+    deposit(LOW_PHYS+510, ORIGINAL & 0xFFFF, 2)
+    deposit(HIGH_PHYS, ORIGINAL >> 16, 2)
+
+    pte(0x6000, LOW_PHYS, low_flags)
+    pte(0x6200, HIGH_PHYS, high_flags)
+
+    initial_psr = 0x0042 if traced else 0x0040
+
+    for reg, value in {
+        "bootmap": 0,
+        "cfg": 4,
+        "ptb0": PTB,
+        "msr": 0x00020000,
+        "intbase": 0x3000,
+        "mod": 0x2000,
+        "sb": 0x123456,
+        "pc": PC,
+        "psr": initial_psr,
+        "sp0": SP,
+        "r0": 1,
+        "r1": TARGET,
+    }.items():
+        register(reg, value)
+
+    # Attempt the cross-page read-modify-write operation.
+    commands.append("step 1")
+
+    for reg in ("pc", "psr", "sp0", "r0", "r1", "eia"):
+        examine(reg)
+
+    examine("A1FE-A1FF")
+    examine("A200-A201")
+    examine("8FF8-8FFF")
+
+    # Resolve the page protection/residency fault.
+    pte(0x6000, LOW_PHYS, RW)
+    pte(0x6200, HIGH_PHYS, RW)
+
+    # Resume the original instruction.
+    commands.append("step 1")
+    examine("pc")
+    examine("psr")
+    examine("sp0")
+
+    commands.append("step 1")
+    examine("pc")
+    examine("psr")
+    examine("r0")
+    examine("r1")
+    examine("A1FE-A1FF")
+    examine("A200-A201")
+
+    if traced:
+        commands.append("step 1")
+        examine("pc")
+        examine("psr")
+        examine("8FF8-8FFF")
+
+    commands.append("exit")
+
+    env = dict(os.environ)
+    env["S375_TEST_CLOCK_STEPS"] = "1"
+    env["S375_QUIET"] = "1"
+
+    proc = subprocess.run(
+        [str(SIM)],
+        input="\n".join(commands) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+        env=env,
+    )
+
+    output = proc.stdout + proc.stderr
+
+    def values(reg):
+        return [
+            int(v, 16)
+            for v in re.findall(
+                rf"(?m)^(?:sim>[ \t]*)*"
+                rf"{reg.upper()}:[ \t]*([0-9A-Fa-f]+)",
+                output
+            )
+        ]
+
+    assert values("pc") == (
+        [ABORT, PC, PC+len(program), TRACE]
+        if traced else [ABORT, PC, PC+len(program)]
+    ), output
+
+    assert values("eia") == [fault_va], output
+    assert values("sp0") == [SP-8, SP], output
+    assert values("r0") == [1, 1], output
+    assert values("r1") == [TARGET, TARGET], output
+
+    # Inspect the physical bytes before repair and after retry.
+    addresses = ("A1FE", "A1FF", "A200", "A201")
+
+    before = int.from_bytes(
+        bytes(values(addr)[0] for addr in addresses),
+        "little"
+    )
+
+    after = int.from_bytes(
+        bytes(values(addr)[1] for addr in addresses),
+        "little"
+    )
+
+    print(f"\n=== {name} ===")
+    print(f"Original operand:       {ORIGINAL:08X}")
+    print(f"Operand after abort:    {before:08X}")
+    print(f"Operand after retry:    {after:08X}")
+    print(f"Expected final operand: {EXPECTED:08X}")
+
+    if before != ORIGINAL:
+        failures.append(name + ": partial RMW write before abort")
+        print("RMW operand preservation: FAIL")
+    else:
+        print("RMW operand preservation: PASS")
+
+    if after != EXPECTED:
+        failures.append(name + ": incorrect result after retry")
+        print("Instruction retry: FAIL")
+    else:
+        print("Instruction retry: PASS")
+
+    # Verify the original fault PC and saved PSR.
+    frame_pc = int.from_bytes(
+        bytes(values(f"{SP-8+i:X}")[0] for i in range(4)),
+        "little"
+    )
+
+    frame_psr = int.from_bytes(
+        bytes(values(f"{SP-2+i:X}")[0] for i in range(2)),
+        "little"
+    )
+
+    assert frame_pc == PC, output
+    assert frame_psr == initial_psr, output
+
+    print("Faulting PC and PSR preservation: PASS")
+
+    if traced:
+        trace_psr = int.from_bytes(
+            bytes(values(f"{SP-2+i:X}")[1] for i in range(2)),
+            "little"
+        )
+
+        trace_pc = int.from_bytes(
+            bytes(values(f"{SP-8+i:X}")[1] for i in range(4)),
+            "little"
+        )
+
+        assert trace_psr == initial_psr, output
+        assert trace_pc == PC+len(program), output
+
+        print("Deferred trace after successful retry: PASS")
+
+
+run_case(
+    "First page write-protected",
+    RO, RW, TARGET
+)
+
+run_case(
+    "Second page not resident",
+    RW, 0, BOUNDARY
+)
+
+run_case(
+    "Second page write-protected",
+    RW, RO, BOUNDARY
+)
+
+run_case(
+    "Traced instruction, second page not resident",
+    RW, 0, BOUNDARY, traced=True
+)
+
+print("\n=== Restartability summary ===")
+
+if failures:
+    for failure in failures:
+        print("FAIL:", failure)
+
+    raise SystemExit(1)
+
+print("ALL RMW RESTARTABILITY TESTS PASSED")

@@ -433,3 +433,37 @@ sections 3.8.5, 3.8.6 and 3.8.7.
 Trace entry is accounted for as a separate simulator execution
 step. MMU fault interactions and interrupted string instruction
 restartability require further validation.
+
+### MMU read-modify-write restartability
+
+Implemented a dedicated RMW operand access interface for standard
+Format 2 and Format 4 integer instructions.
+
+The complete destination operand is translated with write permissions
+before its contents are read. This prevents partial destination writes
+when an operand crosses into a protected or nonresident page.
+
+Affected instruction families:
+
+- ADD, ADDC, SUB, SUBC
+- ADDQ and ACB
+- AND, OR, XOR and BIC
+
+Regression testing reproduced a cross-page ADDD corruption defect
+before implementation and verified its correction afterward.
+
+Validated:
+
+- First-page write protection
+- Second-page write protection
+- Second-page nonresident fault
+- Destination preservation across MMU abort
+- Successful instruction restart after page-table repair
+- Faulting PC and PSR preservation
+- Deferred processor trace following successful restart
+
+All eight associated regression suites also passed.
+
+Extended arithmetic, bit-field operations, floating-point operations,
+multi-write instruction restartability, and precise MMU reference and
+modified-bit timing remain subject to further validation.

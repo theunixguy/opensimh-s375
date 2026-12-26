@@ -387,6 +387,37 @@ static t_stat operand_read(NS32016_STATE *s,
     return status;
 }
 
+/*
+ * Read an operand that will subsequently be modified.
+ * Register operands need no MMU access. TOS operands
+ * retain their stack position during the RMW operation.
+ */
+static t_stat operand_rmw_read(NS32016_STATE *s,
+                               NS32016_READ read_byte,
+                               NS32016_RMW_READ rmw_read,
+                               OPERAND *o,
+                               uint32 *value)
+{
+    uint32 addr;
+    t_stat status;
+
+    if (o->type == OP_IMM)
+        return STOP_NOCPU;
+
+    if (o->type == OP_REG)
+        return operand_read(s, read_byte, o, FALSE, value);
+
+    status = effective_address(s, read_byte, o, &addr);
+
+    if (status != SCPE_OK)
+        return status;
+
+    if (!rmw_read)
+        return STOP_NOCPU;
+
+    return rmw_read(addr & ADDRESS_MASK, o->size, value);
+}
+
 static t_stat operand_write(NS32016_STATE *s,
                             NS32016_READ read_byte,
                             NS32016_WRITE write_byte,
@@ -2608,7 +2639,9 @@ static t_stat module_read(NS32016_READ read_byte, uint32 address,
 static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
                       NS32016_WRITE write_byte, NS32016_VALIDATE validate,
                       NS32016_READ user_read,
-                      NS32016_WRITE user_write, unsigned *trap_vector)
+                      NS32016_WRITE user_write,
+                      NS32016_RMW_READ rmw_read,
+                      unsigned *trap_vector)
 {
     unsigned offset = 0;
     uint8 op, byte;
@@ -3139,8 +3172,12 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         case 0:
         case 1:
         case 4:
-            status = operand_read(s, read_byte, &m,
-                                  operation == 1, &b);
+            if (operation == 1)
+                status = operand_read(s, read_byte, &m,
+                                      TRUE, &b);
+            else
+                status = operand_rmw_read(s, read_byte,
+                                          rmw_read, &m, &b);
             if (status != SCPE_OK)
                 return status;
 
@@ -3379,8 +3416,12 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         if (operation == 5) {
             result = a;
         } else {
-            status = operand_read(s, read_byte, &m[1],
-                                  operation == 1, &b);
+            if (operation == 1)
+                status = operand_read(s, read_byte, &m[1],
+                                      TRUE, &b);
+            else
+                status = operand_rmw_read(s, read_byte,
+                                          rmw_read, &m[1], &b);
             if (status != SCPE_OK)
                 return status;
 
@@ -3557,7 +3598,8 @@ t_stat ns32016_abort(NS32016_STATE *s,
 t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
                     NS32016_WRITE write_byte, NS32016_VALIDATE validate,
                     NS32016_READ user_read,
-                    NS32016_WRITE user_write)
+                    NS32016_WRITE user_write,
+                    NS32016_RMW_READ rmw_read)
 {
     NS32016_STATE next = *s;
     unsigned trap_vector = 0;
@@ -3587,7 +3629,7 @@ t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
 
     status = execute(&next, read_byte, write_byte,
                      validate, user_read, user_write,
-                     &trap_vector);
+                     rmw_read, &trap_vector);
 
     /*
      * Synchronous exceptions retain the original instruction

@@ -457,6 +457,47 @@ static t_stat cpu_bus_read(t_addr addr, uint8 *value)
     return status;
 }
 
+/*
+ * Read the destination of a read-modify-write instruction.
+ *
+ * Check write access across the complete operand before
+ * reading any bytes. An MMU protection fault must occur
+ * before the instruction can modify its destination.
+ */
+static t_stat cpu_rmw_read(t_addr addr, unsigned size,
+                           uint32 *value)
+{
+    t_addr physical[4];
+    t_stat status;
+    unsigned i;
+    uint8 byte;
+
+    if (size != 1 && size != 2 && size != 4)
+        return STOP_NOCPU;
+
+    for (i = 0; i < size; ++i) {
+        status = mmu_translate(
+            (addr + i) & 0x00ffffffu,
+            TRUE, &physical[i]);
+
+        if (status != SCPE_OK)
+            return status;
+    }
+
+    *value = 0;
+
+    for (i = 0; i < size; ++i) {
+        status = cpu_phys_read(physical[i], &byte);
+
+        if (status != SCPE_OK)
+            return status;
+
+        *value |= (uint32)byte << (8 * i);
+    }
+
+    return SCPE_OK;
+}
+
 static t_stat cpu_bus_write(t_addr addr, uint8 value)
 {
     t_addr physical;
@@ -605,7 +646,7 @@ t_stat sim_instr(void)
 
         status = ns32016_step(&cpu, cpu_bus_read, cpu_bus_write,
                              cpu_mmu_validate, cpu_user_read,
-                             cpu_user_write);
+                             cpu_user_write, cpu_rmw_read);
 
         if (status != SCPE_OK) {
             if (!cpu_mmu_fault_pending) {
