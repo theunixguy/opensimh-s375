@@ -600,3 +600,32 @@ Remaining limitations:
 - Complete block buffering and destination prevalidation
   are functional approximations of physical bus behavior.
 - Physical hardware equivalence remains unverified.
+
+## Stack and procedure frame restartability
+
+Implemented MMU restartability for SAVE and ENTER.
+Validated existing RESTORE and EXIT rollback behavior.
+
+- Validate all SAVE register destinations before writing.
+- Validate ENTER frame pointer and register destinations
+  before modifying memory.
+- Preserve uninitialized local storage semantics.
+- Preserve sparse and empty register-list behavior.
+- Verify supervisor and user stack selection.
+- Preserve registers, frame pointer and stack pointers
+  during MMU aborts.
+- Distinguish legitimate exception-frame writes from
+  partial instruction writes.
+- Defer processor tracing until successful completion.
+
+Validation:
+- 20 stack restartability scenarios passed.
+- All 11 accompanying regression suites passed.
+- Total restartability coverage: 137 scenarios.
+
+Remaining limitations:
+- Stack-write prevalidation is a functional approximation
+  of physical bus behavior.
+- Procedure calls, procedure returns and exception entry
+  require separate restartability validation.
+- Physical hardware equivalence remains unverified.

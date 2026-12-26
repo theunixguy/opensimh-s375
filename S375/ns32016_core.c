@@ -2871,7 +2871,9 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
         unsigned i;
         uint32 *sp = (s->psr & PSR_S) ? &s->sp1 : &s->sp0;
         uint32 new_fp = 0;
-        int32 locals;
+        int32 locals = 0;
+        uint32 check_sp;
+        t_uint64 unused;
 
         stack.type = OP_TOS;
         stack.size = 4;
@@ -2884,7 +2886,52 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             status = displacement(s, read_byte, &offset, &locals);
             if (status != SCPE_OK)
                 return status;
+        }
 
+        /*
+         * SAVE and ENTER may perform multiple stack writes.
+         * Validate every actual destination before beginning
+         * the instruction's memory modifications.
+         *
+         * ENTER reserves local storage without accessing it.
+         * Do not validate or touch the reserved area.
+         */
+        if (op == 0x62 || op == 0x82) {
+            check_sp = *sp;
+
+            if ((op == 0x82 || list != 0) && !rmw_read)
+                return STOP_NOCPU;
+
+            if (op == 0x82) {
+                check_sp -= 4;
+
+                status = rmw_read(check_sp & ADDRESS_MASK,
+                                  0, 4, &unused);
+                if (status != SCPE_OK)
+                    return status;
+
+                check_sp -= (uint32)locals;
+            }
+
+            for (i = 0; i < 8; ++i) {
+                if (!(list & (1u << i)))
+                    continue;
+
+                check_sp -= 4;
+
+                status = rmw_read(check_sp & ADDRESS_MASK,
+                                  0, 4, &unused);
+                if (status != SCPE_OK)
+                    return status;
+            }
+        }
+
+        /*
+         * All SAVE/ENTER stack destinations are now valid.
+         * RESTORE and EXIT need only the existing tentative
+         * processor-state rollback on a failed stack read.
+         */
+        if (op == 0x82) {
             status = operand_write(s, read_byte, write_byte,
                                    &stack, TRUE, s->fp);
             if (status != SCPE_OK)
