@@ -629,3 +629,32 @@ Remaining limitations:
 - Procedure calls, procedure returns and exception entry
   require separate restartability validation.
 - Physical hardware equivalence remains unverified.
+
+## Procedure call and return restartability
+
+Implemented MMU restartability for BSR, JSR, CXP and CXPD.
+Validated existing RET and RXP rollback behavior.
+
+- Validate complete local procedure return-address writes.
+- Validate complete external procedure stack frames.
+- Prevent partial stack-frame writes during MMU aborts.
+- Preserve existing reserved MOD-slot behavior.
+- Validate indirect procedure address resolution.
+- Validate external procedure descriptor page faults.
+- Validate module-table access faults.
+- Preserve PC, SP, FP, MOD, SB and general registers
+  across aborted procedure instructions.
+- Verify procedure parameter stack adjustments.
+- Defer processor tracing until successful completion.
+
+Validation:
+- 23 procedure restartability scenarios passed.
+- All 12 accompanying regression suites passed.
+- Total restartability coverage: 160 scenarios.
+
+Remaining limitations:
+- Complete stack-frame prevalidation is a functional
+  approximation of physical bus behavior.
+- RETT, RETI and exception-entry restartability require
+  separate validation.
+- Physical hardware equivalence remains unverified.

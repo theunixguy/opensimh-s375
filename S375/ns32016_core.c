@@ -2641,6 +2641,44 @@ static t_stat module_read(NS32016_READ read_byte, uint32 address,
     return SCPE_OK;
 }
 
+/*
+ * Validate the complete stack destination of a procedure
+ * call before writing any part of its return frame.
+ *
+ * Local calls push a four-byte return address.
+ *
+ * External calls additionally reserve a four-byte MOD
+ * slot. CXP writes two bytes of that slot; CXPD retains
+ * its existing four-byte write behavior.
+ */
+static t_stat validate_call_stack(NS32016_STATE *s,
+                                  NS32016_RMW_READ rmw_read,
+                                  unsigned mod_bytes)
+{
+    uint32 sp = *stack_pointer(s);
+    t_uint64 unused;
+    t_stat status;
+
+    if (!rmw_read)
+        return STOP_NOCPU;
+
+    if (mod_bytes != 0) {
+        sp -= 4;
+
+        status = rmw_read(sp & ADDRESS_MASK,
+                          0, mod_bytes, &unused);
+
+        if (status != SCPE_OK)
+            return status;
+    }
+
+    sp -= 4;
+
+    return rmw_read(sp & ADDRESS_MASK,
+                    0, 4, &unused);
+}
+
+
 static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
                       NS32016_WRITE write_byte, NS32016_VALIDATE validate,
                       NS32016_READ user_read,
@@ -2826,6 +2864,10 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
             pc += desc >> 16;
 
+            status = validate_call_stack(s, rmw_read, 2);
+            if (status != SCPE_OK)
+                return status;
+
             /* MOD occupies a word in a four-byte stack slot. */
             *sp -= 4;
 
@@ -2985,6 +3027,10 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
             return status;
 
         if (op == 0x02) {
+            status = validate_call_stack(s, rmw_read, 0);
+            if (status != SCPE_OK)
+                return status;
+
             status = operand_write(s, read_byte, write_byte,
                                    &stack, TRUE, s->pc + offset);
             if (status != SCPE_OK)
@@ -3130,6 +3176,10 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
 
             /* JSR: ordinary indirect subroutine call. */
             if (quick == 12) {
+                status = validate_call_stack(s, rmw_read, 0);
+                if (status != SCPE_OK)
+                    return status;
+
                 status = operand_write(s, read_byte, write_byte,
                                        &stack, TRUE, s->pc + offset);
                 if (status != SCPE_OK)
@@ -3169,6 +3219,10 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
                         return status;
                     new_pc |= (uint32)data << (i * 8);
                 }
+
+                status = validate_call_stack(s, rmw_read, 4);
+                if (status != SCPE_OK)
+                    return status;
 
                 status = operand_write(s, read_byte, write_byte,
                                        &stack, TRUE, s->mod);
