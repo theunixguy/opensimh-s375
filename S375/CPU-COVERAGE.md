@@ -573,3 +573,30 @@ Remaining limitations:
 - Multiple-transfer and procedure-stack restartability
   require separate validation.
 - Physical hardware equivalence remains unverified.
+
+## Multiple-transfer instruction restartability
+
+Implemented MMU restartability for MOVMB, MOVMW and MOVMD.
+Validated existing CMPMB, CMPMW and CMPMD restart behavior.
+
+- Buffer complete MOVM source blocks before writing.
+- Validate all destination elements before modifying memory.
+- Prevent partial destination writes caused by MMU aborts.
+- Enforce the documented 16-byte maximum block size.
+- Support canonical CMPM displacement encoding.
+- Preserve registers and architectural exception frames.
+- Restart CMPM comparisons from the first element.
+- Preserve CMPM early termination behavior.
+- Defer processor tracing until successful completion.
+
+Validation:
+- 22 multiple-transfer restartability scenarios passed.
+- All 10 accompanying regression suites passed.
+- Total restartability coverage: 117 scenarios.
+
+Remaining limitations:
+- Previously accepted noncanonical length encodings remain
+  supported within the documented block size.
+- Complete block buffering and destination prevalidation
+  are functional approximations of physical bus behavior.
+- Physical hardware equivalence remains unverified.

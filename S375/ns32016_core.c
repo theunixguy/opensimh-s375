@@ -2158,7 +2158,7 @@ static t_stat extended_instruction(NS32016_STATE *s,
      * Format 7: compare multiple consecutive memory elements.
      *
      * CMPMB, CMPMW, CMPMD.
-     * Encoded block length is (element count * size) - 1.
+     * Encoded displacement is (element count - 1) * size.
      * Maximum documented block size is 16 bytes.
      *
      * Compare in ascending address order, stopping at the
@@ -2187,11 +2187,15 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        if (length < 0 || length >= 16 ||
-            ((unsigned)length + 1) % size != 0)
+        if ((size != 1 && size != 2 && size != 4) ||
+            length < 0 || length >= 16)
             return STOP_NOCPU;
 
-        count = ((unsigned)length + 1) / size;
+        /*
+         * Canonical displacement is (count - 1) * size.
+         * Retain previously accepted noncanonical lengths.
+         */
+        count = (unsigned)length / size + 1;
 
         for (i = 0; i < count; ++i) {
             status = read_le(read_byte, src, size, &a);
@@ -2215,12 +2219,24 @@ static t_stat extended_instruction(NS32016_STATE *s,
         return SCPE_OK;
     }
 
-    /* Format 7: move multiple consecutive memory elements. */
+    /*
+     * Format 7: move multiple consecutive memory elements.
+     *
+     * MOVMB, MOVMW, MOVMD.
+     *
+     * Unlike string instructions, MOVM restarts from the
+     * beginning after an abort. No progress registers exist.
+     *
+     * The documented maximum block size is 16 bytes.
+     * Overlapping source and destination blocks have
+     * undefined architectural results.
+     */
     if (prefix == 0xce && operation == 0) {
         uint32 src, dst;
         int32 length;
-        unsigned count, i, j;
-        uint8 data[4];
+        unsigned count, bytes, i;
+        uint8 data[16];
+        t_uint64 unused;
 
         m[0].size = m[1].size = size;
 
@@ -2240,28 +2256,49 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        if (length < 0)
+        if ((size != 1 && size != 2 && size != 4) ||
+            length < 0 || length >= 16)
             return STOP_NOCPU;
 
-        count = (uint32)length / size + 1;
+        count = (unsigned)length / size + 1;
+        bytes = count * size;
 
-        for (i = 0; i < count; ++i) {
-            for (j = 0; j < size; ++j) {
-                status = read_byte((src + j) & ADDRESS_MASK,
-                                   &data[j]);
-                if (status != SCPE_OK)
-                    return status;
-            }
+        /*
+         * Complete all source reads before modifying the
+         * destination. An unavailable source page cannot
+         * leave a partially copied block.
+         */
+        for (i = 0; i < bytes; ++i) {
+            status = read_byte((src + i) & ADDRESS_MASK,
+                               &data[i]);
+            if (status != SCPE_OK)
+                return status;
+        }
 
-            for (j = 0; j < size; ++j) {
-                status = write_byte((dst + j) & ADDRESS_MASK,
-                                    data[j]);
-                if (status != SCPE_OK)
-                    return status;
-            }
+        /*
+         * Validate every destination element before writing.
+         * A zero read size requests write validation only.
+         */
+        if (!rmw_read)
+            return STOP_NOCPU;
 
-            src += size;
-            dst += size;
+        for (i = 0; i < bytes; i += size) {
+            status = rmw_read((dst + i) & ADDRESS_MASK,
+                              0, size, &unused);
+
+            if (status != SCPE_OK)
+                return status;
+        }
+
+        /*
+         * All source accesses and destination translations
+         * have completed successfully.
+         */
+        for (i = 0; i < bytes; ++i) {
+            status = write_byte((dst + i) & ADDRESS_MASK,
+                                data[i]);
+            if (status != SCPE_OK)
+                return status;
         }
 
         s->pc += offset;
