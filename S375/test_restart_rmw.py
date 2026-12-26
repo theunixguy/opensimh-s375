@@ -35,7 +35,8 @@ failures = []
 
 def run_case(name, low_flags, high_flags, fault_va,
              traced=False, program_hex="43 02 00",
-             expected=EXPECTED):
+             expected=EXPECTED, target=TARGET,
+             original=ORIGINAL, width=4):
 
     commands = []
 
@@ -96,9 +97,19 @@ def run_case(name, low_flags, high_flags, fault_va,
     deposit(TRACE, 0x42, 1)
     deposit(TRACE+1, 0, 1)
 
-    # Set the two halves of the doubleword independently.
-    deposit(LOW_PHYS+510, ORIGINAL & 0xFFFF, 2)
-    deposit(HIGH_PHYS, ORIGINAL >> 16, 2)
+    # Map each byte of the destination independently.
+    addresses = []
+
+    for i in range(width):
+        va = target + i
+
+        if va < BOUNDARY:
+            pa = LOW_PHYS + (va - 0x6000)
+        else:
+            pa = HIGH_PHYS + (va - BOUNDARY)
+
+        deposit(pa, (original >> (8 * i)) & 255, 1)
+        addresses.append(f"{pa:X}")
 
     pte(0x6000, LOW_PHYS, low_flags)
     pte(0x6200, HIGH_PHYS, high_flags)
@@ -117,7 +128,7 @@ def run_case(name, low_flags, high_flags, fault_va,
         "psr": initial_psr,
         "sp0": SP,
         "r0": 1,
-        "r1": TARGET,
+        "r1": target,
         "r2": 0,
     }.items():
         register(reg, value)
@@ -128,8 +139,8 @@ def run_case(name, low_flags, high_flags, fault_va,
     for reg in ("pc", "psr", "sp0", "r0", "r1", "eia"):
         examine(reg)
 
-    examine("A1FE-A1FF")
-    examine("A200-A201")
+    for address in addresses:
+        examine(address)
     examine("8FF8-8FFF")
 
     # Resolve the page protection/residency fault.
@@ -147,8 +158,8 @@ def run_case(name, low_flags, high_flags, fault_va,
     examine("psr")
     examine("r0")
     examine("r1")
-    examine("A1FE-A1FF")
-    examine("A200-A201")
+    for address in addresses:
+        examine(address)
 
     if traced:
         commands.append("step 1")
@@ -192,10 +203,9 @@ def run_case(name, low_flags, high_flags, fault_va,
     assert values("eia") == [fault_va], output
     assert values("sp0") == [SP-8, SP], output
     assert values("r0") == [1, 1], output
-    assert values("r1") == [TARGET, TARGET], output
+    assert values("r1") == [target, target], output
 
     # Inspect the physical bytes before repair and after retry.
-    addresses = ("A1FE", "A1FF", "A200", "A201")
 
     before = int.from_bytes(
         bytes(values(addr)[0] for addr in addresses),
@@ -208,12 +218,12 @@ def run_case(name, low_flags, high_flags, fault_va,
     )
 
     print(f"\n=== {name} ===")
-    print(f"Original operand:       {ORIGINAL:08X}")
-    print(f"Operand after abort:    {before:08X}")
-    print(f"Operand after retry:    {after:08X}")
-    print(f"Expected final operand: {expected:08X}")
+    print(f"Original operand:       {original:0{width*2}X}")
+    print(f"Operand after abort:    {before:0{width*2}X}")
+    print(f"Operand after retry:    {after:0{width*2}X}")
+    print(f"Expected final operand: {expected:0{width*2}X}")
 
-    if before != ORIGINAL:
+    if before != original:
         failures.append(name + ": partial RMW write before abort")
         print("RMW operand preservation: FAIL")
     else:
@@ -424,6 +434,73 @@ run_case(
     program_hex="4E 5B 02 02",
     expected=0x12360010
 )
+
+
+# Extended-width multiplication and division.
+#
+# The boundary separates the low and high destination
+# halves, exercising faults in the complete result area.
+
+for size, suffix in ((1, "B"), (2, "W"), (4, "D")):
+    bits = size * 8
+    mask = (1 << bits) - 1
+    target = BOUNDARY - size
+
+    for operation, mnemonic in ((9, "MEI"), (11, "DEI")):
+        word = (
+            (0x14 << 11)
+            | (9 << 6)
+            | (operation << 2)
+            | (size - 1)
+        )
+
+        program = (
+            bytes([0xCE, word & 255, word >> 8])
+            + mask.to_bytes(size, "big")
+            + bytes([0])
+        ).hex()
+
+        if operation == 9:
+            # Low half is the multiplicand.
+            # Upper half deliberately contains unrelated data.
+            original = (mask << bits) | mask
+            expected = mask * mask
+        else:
+            quotient = mask - 1
+            remainder = mask - 2
+
+            original = quotient * mask + remainder
+            expected = (quotient << bits) | remainder
+
+        options = {
+            "program_hex": program,
+            "expected": expected,
+            "original": original,
+            "target": target,
+            "width": size * 2,
+        }
+
+        name = mnemonic + suffix
+
+        run_case(
+            name + ": first page write-protected",
+            RO, RW, target, **options
+        )
+
+        run_case(
+            name + ": second page not resident",
+            RW, 0, BOUNDARY, **options
+        )
+
+        run_case(
+            name + ": second page write-protected",
+            RW, RO, BOUNDARY, **options
+        )
+
+        run_case(
+            name + ": traced instruction, page not resident",
+            RW, 0, BOUNDARY, traced=True, **options
+        )
 
 print("\n=== Restartability summary ===")
 

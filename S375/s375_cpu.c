@@ -464,18 +464,28 @@ static t_stat cpu_bus_read(t_addr addr, uint8 *value)
  * reading any bytes. An MMU protection fault must occur
  * before the instruction can modify its destination.
  */
-static t_stat cpu_rmw_read(t_addr addr, unsigned size,
-                           uint32 *value)
+static t_stat cpu_rmw_read(t_addr addr,
+                           unsigned read_size,
+                           unsigned write_size,
+                           t_uint64 *value)
 {
-    t_addr physical[4];
+    t_addr physical[8];
     t_stat status;
     unsigned i;
     uint8 byte;
 
-    if (size != 1 && size != 2 && size != 4)
+    if ((read_size != 1 && read_size != 2 &&
+         read_size != 4 && read_size != 8) ||
+        (write_size != 1 && write_size != 2 &&
+         write_size != 4 && write_size != 8) ||
+        read_size > write_size)
         return STOP_NOCPU;
 
-    for (i = 0; i < size; ++i) {
+    /*
+     * Validate write permissions for the entire destination,
+     * including any portion that is not read by the CPU.
+     */
+    for (i = 0; i < write_size; ++i) {
         status = mmu_translate(
             (addr + i) & 0x00ffffffu,
             TRUE, &physical[i]);
@@ -486,13 +496,16 @@ static t_stat cpu_rmw_read(t_addr addr, unsigned size,
 
     *value = 0;
 
-    for (i = 0; i < size; ++i) {
+    /*
+     * Read only the bytes needed by the instruction.
+     */
+    for (i = 0; i < read_size; ++i) {
         status = cpu_phys_read(physical[i], &byte);
 
         if (status != SCPE_OK)
             return status;
 
-        *value |= (uint32)byte << (8 * i);
+        *value |= (t_uint64)byte << (8 * i);
     }
 
     return SCPE_OK;

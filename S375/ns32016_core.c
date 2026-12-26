@@ -392,6 +392,29 @@ static t_stat operand_read(NS32016_STATE *s,
  * Register operands need no MMU access. TOS operands
  * retain their stack position during the RMW operation.
  */
+/*
+ * Single-width RMW wrapper for byte, word and doubleword
+ * operands.
+ */
+static t_stat rmw_read_scalar(NS32016_RMW_READ rmw_read,
+                              uint32 addr, unsigned size,
+                              uint32 *value)
+{
+    t_uint64 wide;
+    t_stat status;
+
+    if (!rmw_read)
+        return STOP_NOCPU;
+
+    status = rmw_read(addr & ADDRESS_MASK,
+                      size, size, &wide);
+
+    if (status == SCPE_OK)
+        *value = (uint32)wide;
+
+    return status;
+}
+
 static t_stat operand_rmw_read(NS32016_STATE *s,
                                NS32016_READ read_byte,
                                NS32016_RMW_READ rmw_read,
@@ -415,7 +438,7 @@ static t_stat operand_rmw_read(NS32016_STATE *s,
     if (!rmw_read)
         return STOP_NOCPU;
 
-    return rmw_read(addr & ADDRESS_MASK, o->size, value);
+    return rmw_read_scalar(rmw_read, addr, o->size, value);
 }
 
 static t_stat operand_write(NS32016_STATE *s,
@@ -1255,7 +1278,7 @@ static t_stat extended_instruction(NS32016_STATE *s,
                 if (!rmw_read)
                     return STOP_NOCPU;
 
-                status = rmw_read(address, 4, &base);
+                status = rmw_read_scalar(rmw_read, address, 4, &base);
             } else {
                 status = read_le(read_byte, address, 4, &base);
             }
@@ -1980,7 +2003,7 @@ static t_stat extended_instruction(NS32016_STATE *s,
             if (!rmw_read)
                 return STOP_NOCPU;
 
-            status = rmw_read(address, 1, &original);
+            status = rmw_read_scalar(rmw_read, address, 1, &original);
             if (status != SCPE_OK)
                 return status;
             bitmask = 1u << ((uint32)bit_offset & 7);
@@ -2488,7 +2511,7 @@ static t_stat extended_instruction(NS32016_STATE *s,
     if (prefix == 0xce && operation == 9) {
         unsigned reg;
         uint32 mask, low, high, addr;
-        t_uint64 product;
+        t_uint64 product, multiplicand;
 
         m[0].size = m[1].size = size;
 
@@ -2517,9 +2540,15 @@ static t_stat extended_instruction(NS32016_STATE *s,
             if (status != SCPE_OK)
                 return status;
 
-            status = read_le(read_byte, addr, size, &b);
+            if (!rmw_read)
+                return STOP_NOCPU;
+
+            status = rmw_read(addr, size, size * 2,
+                              &multiplicand);
             if (status != SCPE_OK)
                 return status;
+
+            b = (uint32)multiplicand;
         }
 
         product = (t_uint64)a * (t_uint64)b;
@@ -2533,12 +2562,12 @@ static t_stat extended_instruction(NS32016_STATE *s,
             s->r[reg + 1] =
                 (s->r[reg + 1] & ~mask) | high;
         } else {
-            status = write_le(write_byte, addr, size, low);
+            status = write_le(write_byte,
+                              addr + size, size, high);
             if (status != SCPE_OK)
                 return status;
 
-            status = write_le(write_byte,
-                              addr + size, size, high);
+            status = write_le(write_byte, addr, size, low);
             if (status != SCPE_OK)
                 return status;
         }
@@ -2547,12 +2576,17 @@ static t_stat extended_instruction(NS32016_STATE *s,
         return SCPE_OK;
     }
 
-    /* Format 7: unsigned extended division.
-       Initially support even/odd register pairs only. */
+    /*
+     * Format 7: unsigned extended division.
+     *
+     * Divide an extended-width dividend by a single-width
+     * divisor. The lower destination half receives the
+     * remainder; the upper half receives the quotient.
+     */
     if (prefix == 0xce && operation == 11) {
-        unsigned reg;
-        uint32 mask;
-        unsigned long long dividend, quotient, remainder;
+        unsigned reg = 0;
+        uint32 mask, addr = 0;
+        t_uint64 dividend, quotient, remainder;
 
         m[0].size = m[1].size = size;
 
@@ -2560,41 +2594,75 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        if (m[1].type != OP_REG ||
-            (m[1].gen & 1) || m[1].gen > 6)
+        if (m[1].type == OP_IMM)
+            return STOP_NOCPU;
+
+        if (m[1].type == OP_REG &&
+            ((m[1].gen & 1) || m[1].gen > 6))
             return STOP_NOCPU;
 
         status = operand_read(s, read_byte, &m[0], TRUE, &a);
         if (status != SCPE_OK)
             return status;
 
-        /* Extended integer division uses the same DVZ trap. */
+        mask = mask_for(size);
+
+        if (m[1].type == OP_REG) {
+            reg = m[1].gen;
+
+            dividend =
+                ((t_uint64)(s->r[reg + 1] & mask)
+                 << (size * 8)) |
+                (s->r[reg] & mask);
+        } else {
+            status = effective_address(s, read_byte,
+                                       &m[1], &addr);
+            if (status != SCPE_OK)
+                return status;
+
+            if (!rmw_read)
+                return STOP_NOCPU;
+
+            status = rmw_read(addr, size * 2, size * 2,
+                              &dividend);
+            if (status != SCPE_OK)
+                return status;
+        }
+
         if (!a) {
             *trap_vector = 6;
             return SCPE_OK;
         }
 
-        reg = m[1].gen;
-        mask = mask_for(size);
-
-        dividend =
-            ((unsigned long long)(s->r[reg + 1] & mask)
-             << (size * 8)) |
-            (s->r[reg] & mask);
-
         quotient = dividend / a;
         remainder = dividend % a;
 
+        /*
+         * Preserve the existing handling of an oversized
+         * quotient until overflow behavior is audited.
+         */
         if (quotient > mask)
             return STOP_NOCPU;
 
-        s->r[reg] =
-            (s->r[reg] & ~mask) |
-            ((uint32)remainder & mask);
+        if (m[1].type == OP_REG) {
+            s->r[reg] =
+                (s->r[reg] & ~mask) |
+                ((uint32)remainder & mask);
 
-        s->r[reg + 1] =
-            (s->r[reg + 1] & ~mask) |
-            ((uint32)quotient & mask);
+            s->r[reg + 1] =
+                (s->r[reg + 1] & ~mask) |
+                ((uint32)quotient & mask);
+        } else {
+            status = write_le(write_byte, addr, size,
+                              (uint32)remainder);
+            if (status != SCPE_OK)
+                return status;
+
+            status = write_le(write_byte, addr + size,
+                              size, (uint32)quotient);
+            if (status != SCPE_OK)
+                return status;
+        }
 
         s->pc += offset;
         return SCPE_OK;

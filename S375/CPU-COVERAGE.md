@@ -517,3 +517,34 @@ All six related regression suites passed, including
 interlocked semaphore acquisition and release.
 
 Existing bit-field width limitations remain unchanged.
+
+### Extended-width arithmetic restartability
+
+Extended the RMW bus interface to support independent read
+and write widths, including eight-byte destinations.
+
+MEIB, MEIW and MEID now validate the complete extended
+destination while reading only the original multiplicand.
+
+Corrected MEI memory write ordering to store the high half
+before the low half, as documented in the NS32016 datasheet,
+section 3.4.3.3.
+
+Added memory destination support for DEIB, DEIW and DEID.
+The lower half receives the remainder and the upper half
+receives the quotient.
+
+Existing register-pair and stack-source behavior is retained.
+
+Added 24 restartability scenarios covering all three MEI
+and DEI operand widths.
+
+All 82 accumulated RMW restartability scenarios passed.
+All eleven related regression suites passed.
+
+Full-destination prevalidation is an emulator implementation
+choice rather than a cycle-accurate bus transaction model.
+
+Oversized DEI quotient handling remains unchanged.
+Memory-specific divide-by-zero and stack-destination fault
+cases remain subject to additional validation.

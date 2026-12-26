@@ -33,7 +33,8 @@ typedef t_stat (*NS32016_READ)(t_addr, uint8 *);
 
 typedef t_stat (*NS32016_WRITE)(t_addr, uint8);
 typedef t_stat (*NS32016_VALIDATE)(uint32, t_bool, t_bool *);
-typedef t_stat (*NS32016_RMW_READ)(t_addr, unsigned, uint32 *);
+typedef t_stat (*NS32016_RMW_READ)(t_addr, unsigned,
+                                     unsigned, t_uint64 *);
 
 t_stat ns32016_abort(NS32016_STATE *s,
                     NS32016_READ read_byte,
