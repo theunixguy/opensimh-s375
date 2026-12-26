@@ -1251,7 +1251,14 @@ static t_stat extended_instruction(NS32016_STATE *s,
             address = (address + (uint32)byte_offset) & ADDRESS_MASK;
             shift = (uint32)bit_offset & 7;
 
-            status = read_le(read_byte, address, 4, &base);
+            if (insert) {
+                if (!rmw_read)
+                    return STOP_NOCPU;
+
+                status = rmw_read(address, 4, &base);
+            } else {
+                status = read_le(read_byte, address, 4, &base);
+            }
             if (status != SCPE_OK)
                 return status;
         }
@@ -1647,7 +1654,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
             if (status != SCPE_OK)
                 return status;
 
-            status = operand_read(s, read_byte, &m[1], FALSE, &b);
+            status = operand_rmw_read(s, read_byte,
+                                      rmw_read, &m[1], &b);
             if (status != SCPE_OK)
                 return status;
 
@@ -1721,7 +1729,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
             if (status != SCPE_OK)
                 return status;
 
-            status = operand_read(s, read_byte, &m[1], FALSE, &b);
+            status = operand_rmw_read(s, read_byte,
+                                      rmw_read, &m[1], &b);
             if (status != SCPE_OK)
                 return status;
 
@@ -1940,7 +1949,6 @@ static t_stat extended_instruction(NS32016_STATE *s,
         uint32 bitmask;
         uint32 original;
         uint32 address;
-        uint8 data;
 
         m[0].size = m[1].size = size;
 
@@ -1969,11 +1977,12 @@ static t_stat extended_instruction(NS32016_STATE *s,
 
             address = (address + (uint32)byte_offset) & ADDRESS_MASK;
 
-            status = read_byte(address, &data);
+            if (!rmw_read)
+                return STOP_NOCPU;
+
+            status = rmw_read(address, 1, &original);
             if (status != SCPE_OK)
                 return status;
-
-            original = data;
             bitmask = 1u << ((uint32)bit_offset & 7);
         }
 
@@ -2419,7 +2428,8 @@ static t_stat extended_instruction(NS32016_STATE *s,
         if (status != SCPE_OK)
             return status;
 
-        status = operand_read(s, read_byte, &m[1], FALSE, &b);
+        status = operand_rmw_read(s, read_byte,
+                                      rmw_read, &m[1], &b);
         if (status != SCPE_OK)
             return status;
 

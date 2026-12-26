@@ -118,6 +118,7 @@ def run_case(name, low_flags, high_flags, fault_va,
         "sp0": SP,
         "r0": 1,
         "r1": TARGET,
+        "r2": 0,
     }.items():
         register(reg, value)
 
@@ -338,6 +339,91 @@ for mnemonic, program, result in extended_cases:
         program_hex=program,
         expected=result
     )
+
+
+# Bit-field insertion modifies a doubleword crossing a page.
+
+bitfield_cases = [
+    ("INSSD", "CE 4B 02 00 07", 0x12340001),
+    ("INSD",  "AE 53 02 00 08", 0x12340001),
+]
+
+for mnemonic, program, result in bitfield_cases:
+    run_case(
+        mnemonic + ": first page write-protected",
+        RO, RW, TARGET,
+        program_hex=program,
+        expected=result
+    )
+
+    run_case(
+        mnemonic + ": second page not resident",
+        RW, 0, BOUNDARY,
+        program_hex=program,
+        expected=result
+    )
+
+    run_case(
+        mnemonic + ": second page write-protected",
+        RW, RO, BOUNDARY,
+        program_hex=program,
+        expected=result
+    )
+
+    run_case(
+        mnemonic + ": traced instruction, page not resident",
+        RW, 0, BOUNDARY,
+        traced=True,
+        program_hex=program,
+        expected=result
+    )
+
+# FFS modifies a single byte containing the search offset.
+# Search for bit 20 in immediate source 0x00100000.
+
+run_case(
+    "FFSD: first page write-protected",
+    RO, RW, TARGET,
+    program_hex="6E 47 A2 00 10 00 00 00",
+    expected=0x12340014
+)
+
+run_case(
+    "FFSD: second page write-protected",
+    RW, RO, BOUNDARY + 1,
+    program_hex="6E 47 A2 00 10 00 00 03",
+    expected=0x14340010
+)
+
+run_case(
+    "FFSD: second page not resident",
+    RW, 0, BOUNDARY + 1,
+    program_hex="6E 47 A2 00 10 00 00 03",
+    expected=0x14340010
+)
+
+# SBIT modifies bit 1 in the selected memory byte.
+
+run_case(
+    "SBITD: first page write-protected",
+    RO, RW, TARGET,
+    program_hex="4E 5B 02 00",
+    expected=0x12340012
+)
+
+run_case(
+    "SBITD: second page write-protected",
+    RW, RO, BOUNDARY,
+    program_hex="4E 5B 02 02",
+    expected=0x12360010
+)
+
+run_case(
+    "SBITD: second page not resident",
+    RW, 0, BOUNDARY,
+    program_hex="4E 5B 02 02",
+    expected=0x12360010
+)
 
 print("\n=== Restartability summary ===")
 

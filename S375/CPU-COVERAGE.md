@@ -492,3 +492,28 @@ Seven related regression suites passed without regression.
 Extended-width MEI/DEI destinations, bit-field operations,
 string operations, and floating-point memory operations
 require separate restartability validation.
+
+### Bit manipulation and bit-field restartability
+
+Extended MMU write-permission destination reads to:
+
+- CBIT, SBIT and IBIT
+- Interlocked CBITI and SBITI
+- FFS
+- INSS and variable-offset INS
+
+Bit modification instructions use byte-wide RMW access
+regardless of the encoded bit-offset operand width.
+
+Read-only bit tests and field extraction retain their
+existing read access semantics.
+
+Added 14 restartability scenarios exercising INSSD,
+INSD, FFSD and SBITD across protected and nonresident
+memory pages.
+
+All 58 accumulated RMW restartability scenarios passed.
+All six related regression suites passed, including
+interlocked semaphore acquisition and release.
+
+Existing bit-field width limitations remain unchanged.
