@@ -658,3 +658,49 @@ Remaining limitations:
 - RETT, RETI and exception-entry restartability require
   separate validation.
 - Physical hardware equivalence remains unverified.
+
+### Stage 6C: Exception entry and return restartability
+
+Implemented supervisor exception-frame prevalidation and
+restartability improvements for architectural exception entry,
+RETT and RETI.
+
+Validated behavior:
+
+- Cross-page exception return frames.
+- Faults while restoring PC, MOD and PSR.
+- Faults while accessing restored module descriptors.
+- RETT supervisor stack parameter adjustment.
+- Alternate stack rollback.
+- RETI restoration of pending processor trace.
+- Exception vector and module descriptor faults.
+- Supervisor exception-stack write protection.
+- Preservation of MMU abort diagnostics.
+- Controlled termination when MMU abort entry itself faults.
+- Successful instruction retry following page-table repair.
+
+Exception entry validates the complete supervisor stack frame
+and resolves the handler descriptor before modifying stack memory.
+
+This is a functional implementation of MMU restartability,
+not a cycle-accurate reproduction of the NS32016/NS32082 bus.
+
+Exact hardware double-abort behavior, RETI external interrupt
+acknowledgement cycles and rollback of arbitrary MMIO side
+effects remain outside the validated implementation.
+
+Regression results:
+
+- 17 new exception restartability scenarios passed.
+- 17 existing regression suites passed.
+- 177 cumulative MMU restartability scenarios passed.
+
+## Comprehensive regression -- December 26, 2026
+
+- Clean simulator rebuild: PASS.
+- Regression suites executed: 51.
+- Regression suites passed: 51.
+- Regression suites failed: 0.
+- Cumulative MMU restartability scenarios: 177.
+
+Live SYMMETRIX UNIX validation remains the next milestone.

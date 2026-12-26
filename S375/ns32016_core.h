@@ -38,11 +38,13 @@ typedef t_stat (*NS32016_RMW_READ)(t_addr, unsigned,
 
 t_stat ns32016_abort(NS32016_STATE *s,
                     NS32016_READ read_byte,
-                    NS32016_WRITE write_byte);
+                    NS32016_WRITE write_byte,
+                        NS32016_RMW_READ rmw_read);
 
 t_stat ns32016_interrupt(NS32016_STATE *s,
                         NS32016_READ read_byte,
                         NS32016_WRITE write_byte,
+                        NS32016_RMW_READ rmw_read,
                         uint8 vector);
 
 t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,

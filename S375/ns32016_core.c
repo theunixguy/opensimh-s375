@@ -3616,14 +3616,27 @@ static t_stat execute(NS32016_STATE *s, NS32016_READ read_byte,
  * The board supplies the acknowledged interrupt vector.
  * Stack and descriptor accesses occur in supervisor mode.
  */
+/*
+ * Enter an interrupt or trap using a validated supervisor
+ * stack frame.
+ *
+ * Resolve all destination translations and handler
+ * descriptors before modifying the interrupt stack.
+ *
+ * Failed entry restores the processor context, but retains
+ * the current MMU fault address and status for diagnosis.
+ */
 static t_stat exception_entry(NS32016_STATE *s,
                         NS32016_READ read_byte,
                         NS32016_WRITE write_byte,
+                        NS32016_RMW_READ rmw_read,
                         uint8 vector, t_bool hardware)
 {
     NS32016_STATE saved = *s;
     uint16 frame_psr = saved.psr;
     uint32 desc, mod, sb, pc;
+    uint32 fault_msr, fault_eia;
+    t_uint64 unused;
     t_stat status;
 
     if (hardware && !(s->psr & PSR_I))
@@ -3637,27 +3650,41 @@ static t_stat exception_entry(NS32016_STATE *s,
     if (!hardware && (vector == 2 || vector == 9))
         frame_psr &= ~PSR_P;
 
-    /* All exception processing runs on the supervisor stack. */
+    /*
+     * Exception memory accesses use supervisor translation
+     * and the interrupt stack.
+     */
     s->psr &= ~(PSR_P | PSR_S | PSR_U | PSR_T);
 
-    /* SVC leaves the interrupt-enable state unchanged. */
     if (hardware || vector == 2)
         s->psr &= ~PSR_I;
 
-    s->sp0 -= 4;
-    status = write_le(write_byte, s->sp0, 4,
-                     ((uint32)frame_psr << 16) | saved.mod);
+    /*
+     * Validate the complete eight-byte interrupt frame
+     * before writing either stack slot.
+     */
+    if (!rmw_read) {
+        status = STOP_NOCPU;
+        goto failed;
+    }
+
+    status = rmw_read((saved.sp0 - 4) & ADDRESS_MASK,
+                      0, 4, &unused);
     if (status != SCPE_OK)
         goto failed;
 
-    s->sp0 -= 4;
-    status = write_le(write_byte, s->sp0, 4, saved.pc);
+    status = rmw_read((saved.sp0 - 8) & ADDRESS_MASK,
+                      0, 4, &unused);
     if (status != SCPE_OK)
         goto failed;
 
     if (hardware && !(s->cfg & 1u))
         vector = 0;
 
+    /*
+     * Resolve the complete exception handler context
+     * before committing any interrupt-frame writes.
+     */
     status = read_le(read_byte,
                      s->intbase + 4u * vector, 4, &desc);
     if (status != SCPE_OK)
@@ -3673,6 +3700,23 @@ static t_stat exception_entry(NS32016_STATE *s,
     if (status != SCPE_OK)
         goto failed;
 
+    /*
+     * All translations and descriptor reads succeeded.
+     * Commit the frame and handler context.
+     */
+    s->sp0 = saved.sp0 - 4;
+
+    status = write_le(write_byte, s->sp0, 4,
+                      ((uint32)frame_psr << 16) | saved.mod);
+    if (status != SCPE_OK)
+        goto failed;
+
+    s->sp0 = saved.sp0 - 8;
+
+    status = write_le(write_byte, s->sp0, 4, saved.pc);
+    if (status != SCPE_OK)
+        goto failed;
+
     s->mod = (uint16)mod;
     s->sb = sb;
     s->pc = pc + (desc >> 16);
@@ -3681,7 +3725,19 @@ static t_stat exception_entry(NS32016_STATE *s,
     return SCPE_OK;
 
 failed:
+    /*
+     * The memory callbacks may have recorded a new MMU
+     * fault directly in the live processor state.
+     * Do not discard those diagnostic registers.
+     */
+    fault_msr = s->msr;
+    fault_eia = s->eia;
+
     *s = saved;
+
+    s->msr = fault_msr;
+    s->eia = fault_eia;
+
     return status;
 }
 
@@ -3689,19 +3745,21 @@ failed:
 t_stat ns32016_interrupt(NS32016_STATE *s,
                         NS32016_READ read_byte,
                         NS32016_WRITE write_byte,
+                        NS32016_RMW_READ rmw_read,
                         uint8 vector)
 {
     return exception_entry(s, read_byte, write_byte,
-                           vector, TRUE);
+                               rmw_read, vector, TRUE);
 }
 
 t_stat ns32016_abort(NS32016_STATE *s,
                     NS32016_READ read_byte,
-                    NS32016_WRITE write_byte)
+                    NS32016_WRITE write_byte,
+                        NS32016_RMW_READ rmw_read)
 {
     /* NS32016 architectural abort exception: vector 2. */
     return exception_entry(s, read_byte, write_byte,
-                           2, FALSE);
+                               rmw_read, 2, FALSE);
 }
 
 t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
@@ -3725,7 +3783,7 @@ t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
      */
     if (s->psr & PSR_P)
         return exception_entry(s, read_byte, write_byte,
-                               9, FALSE);
+                               rmw_read, 9, FALSE);
 
     /*
      * At instruction start, copy T into P.
@@ -3751,7 +3809,7 @@ t_stat ns32016_step(NS32016_STATE *s, NS32016_READ read_byte,
             s->psr |= PSR_P;
 
         status = exception_entry(s, read_byte, write_byte,
-                                 (uint8)trap_vector, FALSE);
+                               rmw_read, (uint8)trap_vector, FALSE);
 
         if (status != SCPE_OK)
             s->psr = original_psr;

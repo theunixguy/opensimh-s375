@@ -622,7 +622,7 @@ t_stat sim_instr(void)
 
             if (vector) {
                 status = ns32016_interrupt(&cpu,
-                            cpu_bus_read, cpu_bus_write,
+                            cpu_bus_read, cpu_bus_write, cpu_rmw_read,
                             vector);
 
                 if (status != SCPE_OK)
@@ -707,7 +707,7 @@ t_stat sim_instr(void)
             cpu_mmu_fault_pending = FALSE;
 
             status = ns32016_abort(&cpu,
-                                   cpu_bus_read, cpu_bus_write);
+                                   cpu_bus_read, cpu_bus_write, cpu_rmw_read);
 
             if (status != SCPE_OK) {
                 if (trace_abort) {
