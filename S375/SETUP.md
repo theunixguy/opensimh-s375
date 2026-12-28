@@ -25,16 +25,17 @@ or install the historical operating system images.
 
 ## Build the simulator
 
-For the initial development release:
+Clone the repository containing Symmetric 375 simulator support
+and change into the root directory of the resulting source
+checkout.
 
-    git clone -b s375-development \
-        https://github.com/theunixguy/opensimh-s375.git
+Verify that the checkout contains the S375 directory.
 
-    cd opensimh-s375
+Build the simulator:
+
     make s375
 
-After integration into upstream Open SIMH, users can instead
-obtain the simulator from the upstream repository.
+The resulting simulator executable is located at BIN/s375.
 
 ## Install the operating system
 
