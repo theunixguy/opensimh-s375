@@ -1,0 +1,17 @@
+; Symmetric 375 - Open SIMH
+; Original Monitor 1.11 firmware
+load -r ./runtime/s375-monitor-1.11.bin
+
+; Writable SYMMETRIX Release 4 system disk
+attach -w wd0 ./images/s375-system.img
+
+; Optional Ethernet and auxiliary transfer disk
+; attach en tap:tap42bsd
+; attach -w wd1 ./transfer/s375-transfer.img
+
+; Auxiliary serial terminals
+attach tty1 127.0.0.1:3751
+attach tty2 127.0.0.1:3752
+attach tty3 127.0.0.1:3753
+
+boot cpu
