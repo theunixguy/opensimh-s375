@@ -9,6 +9,7 @@
 #include "sim_timer.h"
 #include "s375_en.h"
 #include "sim_console.h"
+#include "sim_tmxr.h"
 
 #ifdef _WIN32
 #include <io.h>
@@ -334,6 +335,315 @@ t_bool s375_console_tx_irq_pending(void)
     return (duart_regs[13] & 0x40) && duart_tx_enabled;
 }
 
+
+/*
+ * Auxiliary Signetics 2681 serial channels.
+ *
+ * tty1: UART0 channel B
+ * tty2: UART1 channel A
+ * tty3: UART1 channel B
+ *
+ * Original Symmetric interrupt vectors: 0x18 through 0x1d.
+ * Host terminal transport uses OpenSIMH TMXR.
+ *
+ * Initial model assumes local carrier and does not yet emulate
+ * physical modem transitions or precise baud-rate timing.
+ */
+
+typedef struct {
+    uint8 mr[2];
+    unsigned mr_pointer;
+    uint8 csr;
+    t_bool rx_enabled;
+    t_bool tx_enabled;
+    uint8 rx_fifo[3];
+    unsigned rx_count;
+    t_bool tx_pending;
+    uint8 tx_data;
+} S375_AUX_UART;
+
+static S375_AUX_UART aux_uart[3];
+static uint8 aux_opcr;
+static uint8 aux_output;
+
+static TMLN aux_lines[3];
+
+static TMXR aux_mux[3] = {
+    { 1, 0, 0, &aux_lines[0] },
+    { 1, 0, 0, &aux_lines[1] },
+    { 1, 0, 0, &aux_lines[2] }
+};
+
+static UNIT aux_units[3] = {
+    { UDATA(NULL, UNIT_ATTABLE | TT_MODE_7B, 0) },
+    { UDATA(NULL, UNIT_ATTABLE | TT_MODE_7B, 0) },
+    { UDATA(NULL, UNIT_ATTABLE | TT_MODE_7B, 0) }
+};
+
+static t_stat aux_attach(UNIT *uptr, CONST char *cptr)
+{
+    unsigned n = (unsigned)(uptr - aux_units);
+    return tmxr_attach(&aux_mux[n], uptr, cptr);
+}
+
+static t_stat aux_detach(UNIT *uptr)
+{
+    unsigned n = (unsigned)(uptr - aux_units);
+    t_stat status = tmxr_detach(&aux_mux[n], uptr);
+
+    if (status == SCPE_OK) {
+        aux_uart[n].rx_count = 0;
+        aux_uart[n].tx_pending = FALSE;
+    }
+
+    return status;
+}
+
+/*
+ * Standard OpenSIMH terminal character modes.
+ * These describe the attached terminal, not the UART.
+ */
+static MTAB aux_mod[] = {
+    { TT_MODE, TT_MODE_7B, "7B", "7B", NULL },
+    { TT_MODE, TT_MODE_8B, "8B", "8B", NULL },
+    { 0 }
+};
+
+#define AUX_DEVICE(dev, label, n) \
+DEVICE dev = { \
+    .name = label, \
+    .units = &aux_units[n], \
+    .numunits = 1, \
+    .modifiers = aux_mod, \
+    .aradix = 16, \
+    .awidth = 16, \
+    .aincr = 1, \
+    .dradix = 16, \
+    .dwidth = 8, \
+    .attach = aux_attach, \
+    .detach = aux_detach \
+}
+
+AUX_DEVICE(tty1_dev, "TTY1", 0);
+AUX_DEVICE(tty2_dev, "TTY2", 1);
+AUX_DEVICE(tty3_dev, "TTY3", 2);
+
+#undef AUX_DEVICE
+
+static uint8 aux_mask(unsigned n)
+{
+    return (uint8)((1u << (5u + (aux_uart[n].mr[0] & 3u))) - 1u);
+}
+
+static t_bool aux_rx_ready(unsigned n)
+{
+    S375_AUX_UART *p = &aux_uart[n];
+
+    return p->rx_enabled &&
+        ((p->mr[0] & 0x40) ?
+         p->rx_count == 3 : p->rx_count != 0);
+}
+
+static t_bool aux_tx_ready(unsigned n)
+{
+    return aux_uart[n].tx_enabled &&
+           !aux_uart[n].tx_pending;
+}
+
+static void aux_uart_reset(void)
+{
+    memset(aux_uart, 0, sizeof(aux_uart));
+    aux_opcr = 0;
+    aux_output = 0;
+}
+
+static uint8 aux_isr(unsigned n)
+{
+    uint8 status = 0;
+
+    if (aux_tx_ready(n))
+        status |= 1;
+    if (aux_rx_ready(n))
+        status |= 2;
+
+    return status;
+}
+
+static void aux_poll(void)
+{
+    unsigned n;
+    int32 c;
+
+    for (n = 0; n < 3; ++n) {
+        S375_AUX_UART *p = &aux_uart[n];
+        TMLN *lp = &aux_lines[n];
+
+        if (!(aux_units[n].flags & UNIT_ATT))
+            continue;
+
+        if (tmxr_poll_conn(&aux_mux[n]) >= 0)
+            lp->rcve = 1;
+
+        tmxr_poll_rx(&aux_mux[n]);
+        tmxr_poll_tx(&aux_mux[n]);
+
+        if (!lp->conn) {
+            p->tx_pending = FALSE;
+            continue;
+        }
+
+        if (p->tx_pending &&
+            tmxr_putc_ln(lp, p->tx_data) != SCPE_STALL)
+            p->tx_pending = FALSE;
+
+        while (p->rx_enabled && p->rx_count < 3) {
+            c = tmxr_getc_ln(lp);
+
+            if (!(c & TMXR_VALID))
+                break;
+
+            p->rx_fifo[p->rx_count++] =
+                (uint8)sim_tt_inpcvt(
+                    c & 0xff,
+                    TT_GET_MODE(aux_units[n].flags)
+                ) & aux_mask(n);
+        }
+    }
+}
+
+static t_stat aux_read(unsigned n, unsigned reg, uint8 *value)
+{
+    S375_AUX_UART *p = &aux_uart[n];
+
+    switch (reg) {
+    case 0:
+        *value = p->mr[p->mr_pointer];
+        p->mr_pointer = 1;
+        break;
+
+    case 1:
+        *value = aux_tx_ready(n) ? 0x0c : 0;
+
+        if (p->rx_enabled && p->rx_count)
+            *value |= 1;
+        if (p->rx_count == 3)
+            *value |= 2;
+        break;
+
+    case 3:
+        *value = 0;
+        if (p->rx_count) {
+            *value = p->rx_fifo[0];
+            --p->rx_count;
+            memmove(p->rx_fifo, p->rx_fifo + 1,
+                    p->rx_count);
+        }
+        break;
+
+    default:
+        return STOP_HW;
+    }
+
+    return SCPE_OK;
+}
+
+static t_stat aux_write(unsigned n, unsigned reg, uint8 value)
+{
+    S375_AUX_UART *p = &aux_uart[n];
+
+    switch (reg) {
+    case 0:
+        p->mr[p->mr_pointer] = value;
+        p->mr_pointer = 1;
+        break;
+
+    case 1:
+        p->csr = value;
+        break;
+
+    case 2:
+        if (value & 1)
+            p->rx_enabled = TRUE;
+        if (value & 2)
+            p->rx_enabled = FALSE;
+        if (value & 4)
+            p->tx_enabled = TRUE;
+        if (value & 8)
+            p->tx_enabled = FALSE;
+
+        switch (value & 0x70) {
+        case 0x10:
+            p->mr_pointer = 0;
+            break;
+        case 0x20:
+            p->rx_enabled = FALSE;
+            p->rx_count = 0;
+            break;
+        case 0x30:
+            p->tx_enabled = FALSE;
+            p->tx_pending = FALSE;
+            break;
+        }
+        break;
+
+    case 3:
+        if (aux_tx_ready(n) && aux_lines[n].conn) {
+            int32 c = sim_tt_outcvt(
+                value & aux_mask(n),
+                TT_GET_MODE(aux_units[n].flags)
+            );
+
+            if (c < 0)
+                break;
+
+            p->tx_data = (uint8)c;
+            p->tx_pending =
+                tmxr_putc_ln(&aux_lines[n], p->tx_data)
+                    == SCPE_STALL;
+            tmxr_poll_tx(&aux_mux[n]);
+        }
+        break;
+
+    default:
+        return STOP_HW;
+    }
+
+    return SCPE_OK;
+}
+
+/*
+ * Preserve the established hardware IPL masking behavior.
+ * OP4/OP5: receive interrupts for channels A/B.
+ * OP6/OP7: transmit interrupts for channels A/B.
+ */
+uint8 s375_serial_irq_vector(unsigned priority)
+{
+    unsigned n;
+
+    if (priority < 3 && s375_console_rx_irq_pending())
+        return 0x16;
+
+    if (priority < 2 && s375_console_tx_irq_pending())
+        return 0x17;
+
+    for (n = 0; n < 3; ++n) {
+        unsigned channel = (n + 1) & 1;
+        uint8 opcr = n == 0 ? duart_regs[13] : aux_opcr;
+
+        if (priority < 3 &&
+            (opcr & (0x10u << channel)) &&
+            aux_rx_ready(n))
+            return 0x18 + n * 2;
+
+        if (priority < 2 &&
+            (opcr & (0x40u << channel)) &&
+            aux_tx_ready(n))
+            return 0x19 + n * 2;
+    }
+
+    return 0;
+}
+
 t_stat s375_console_poll(void)
 {
     t_stat c;
@@ -342,6 +652,7 @@ t_stat s375_console_poll(void)
         return SCPE_OK;
 
     duart_poll_divider = 0;
+    aux_poll();
 
     /* Leave redirected SIMH command streams untouched. */
 #ifdef _WIN32
@@ -707,6 +1018,7 @@ static t_stat wd_port_write(t_addr addr, uint8 value)
 
 void s375_io_reset(void)
 {
+    aux_uart_reset();
     sim_cancel(&clock_unit);
 
     clock_step_mode =
@@ -757,8 +1069,33 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
 {
     unsigned reg;
 
-    if (CLOCK_ADDRESS(addr))
-        return clock_read(clock_canonical_address(addr), value);
+    if (CLOCK_ADDRESS(addr)) {
+        unsigned offset = clock_canonical_address(addr) - CLOCK_BASE;
+        t_stat status;
+
+        if (offset & 1)
+            return STOP_HW;
+
+        reg = offset / 2;
+
+        if (reg < 4)
+            return aux_read(1, reg, value);
+
+        if (reg >= 8 && reg <= 11)
+            return aux_read(2, reg - 8, value);
+
+        if (reg == 4 || reg == 13) {
+            *value = 0;  /* Local carrier asserted. */
+            return SCPE_OK;
+        }
+
+        status = clock_read(clock_canonical_address(addr), value);
+
+        if (status == SCPE_OK && reg == 5)
+            *value |= aux_isr(1) | (aux_isr(2) << 4);
+
+        return status;
+    }
 
     if (addr == CP_USART_CONTROL) {
         *value = cp_usart_control;
@@ -809,6 +1146,9 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
 
     reg = (addr - DUART_BASE) / 2;
 
+    if (reg >= 8 && reg <= 11)
+        return aux_read(0, reg - 8, value);
+
     switch (reg) {
     case 0:
         *value = duart_mr[duart_mr_pointer];
@@ -833,9 +1173,14 @@ t_stat s375_io_read(t_addr addr, uint8 *value)
         }
         break;
 
+    case 4:
+        *value = 0;
+        break;
+
     case 5:
         *value = (duart_tx_enabled ? 0x01 : 0) |
-                 (duart_rx_ready() ? 0x02 : 0);
+                 (duart_rx_ready() ? 0x02 : 0) |
+                 (aux_isr(0) << 4);
         break;
 
     case 13:
@@ -864,8 +1209,37 @@ t_stat s375_io_write(t_addr addr, uint8 value)
 {
     unsigned reg;
 
-    if (CLOCK_ADDRESS(addr))
-        return clock_write(clock_canonical_address(addr), value);
+    if (CLOCK_ADDRESS(addr)) {
+        unsigned offset = clock_canonical_address(addr) - CLOCK_BASE;
+
+        if (offset & 1)
+            return STOP_HW;
+
+        reg = offset / 2;
+
+        if (reg < 4)
+            return aux_write(1, reg, value);
+
+        if (reg >= 8 && reg <= 11)
+            return aux_write(2, reg - 8, value);
+
+        switch (reg) {
+        case 13:
+            aux_opcr = value;
+            return SCPE_OK;
+
+        case 14:
+            aux_output |= value;
+            return SCPE_OK;
+
+        case 15:
+            aux_output &= ~value;
+            return SCPE_OK;
+
+        default:
+            return clock_write(clock_canonical_address(addr), value);
+        }
+    }
 
     if (addr == CP_USART_CONTROL) {
         cp_usart_control = value;
@@ -915,6 +1289,9 @@ t_stat s375_io_write(t_addr addr, uint8 value)
         return STOP_HW;
 
     reg = (addr - DUART_BASE) / 2;
+
+    if (reg >= 8 && reg <= 11)
+        return aux_write(0, reg - 8, value);
 
     switch (reg) {
     case 0:

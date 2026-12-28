@@ -6,6 +6,9 @@
 extern DEVICE wd_dev;
 extern DEVICE en_dev;
 extern DEVICE clk_dev;
+extern DEVICE tty1_dev;
+extern DEVICE tty2_dev;
+extern DEVICE tty3_dev;
 
 char sim_name[64] = "Symmetric 375";
 
@@ -15,6 +18,7 @@ int32 sim_emax = 1;
 
 DEVICE *sim_devices[] = {
     &cpu_dev, &wd_dev, &en_dev, &clk_dev,
+    &tty1_dev, &tty2_dev, &tty3_dev,
     NULL
 };
 

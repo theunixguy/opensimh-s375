@@ -15,4 +15,6 @@ int s375_io_mapped(t_addr addr);
 t_stat s375_io_read(t_addr addr, uint8 *value);
 t_stat s375_io_write(t_addr addr, uint8 value);
 
+uint8 s375_serial_irq_vector(unsigned priority);
+
 #endif

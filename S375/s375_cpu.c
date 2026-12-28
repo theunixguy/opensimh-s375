@@ -181,10 +181,8 @@ static t_stat cpu_phys_read(t_addr addr, uint8 *value)
             *value = 0x12;
         else if (priority < 4 && s375_wd_irq_pending())
             *value = 0x13;
-        else if (priority < 3 && s375_console_rx_irq_pending())
-            *value = 0x16;
-        else if (priority < 2 && s375_console_tx_irq_pending())
-            *value = 0x17;
+        else if (s375_serial_irq_vector(priority))
+            *value = s375_serial_irq_vector(priority);
         /* Deferred BSD network interrupt. */
         else if (softnet_irq_pending())
             *value = 0x15;
@@ -601,21 +599,8 @@ t_stat sim_instr(void)
                 vector = 0x12;
             else if (priority < 4 && s375_wd_irq_pending())
                 vector = 0x13;
-            /*
-             * RELEASE 4 receive handler raises hardware IPL
-             * to 3 before re-enabling CPU interrupts.
-             */
-            else if (priority < 3 &&
-                     s375_console_rx_irq_pending())
-                vector = 0x16;
-            /*
-             * RELEASE 4's serial transmitter handler raises
-             * hardware IPL to 2 before enabling interrupts.
-             * Prevent recursive transmitter interrupt entry.
-             */
-            else if (priority < 2 &&
-                     s375_console_tx_irq_pending())
-                vector = 0x17;
+            else if (s375_serial_irq_vector(priority))
+                vector = s375_serial_irq_vector(priority);
             /* Deferred BSD network interrupt. */
             else if (softnet_irq_pending())
                 vector = 0x15;

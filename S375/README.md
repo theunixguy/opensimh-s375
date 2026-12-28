@@ -879,3 +879,86 @@ or its installed runtime libraries were required.
 
 A verified system disk and emulator checkpoint was created
 before deployment of the corrected emulator.
+
+
+### Four-port serial terminal support — December 28, 2026
+
+The emulator now supports the four serial channels present on
+the original Symmetric 375 hardware, using its two Signetics
+2681 dual UARTs.
+
+| UNIX device | UART channel | RX vector | TX vector |
+|-------------|--------------|-----------|-----------|
+| /dev/console | UART0 A | 0x16 | 0x17 |
+| /dev/tty1 | UART0 B | 0x18 | 0x19 |
+| /dev/tty2 | UART1 A | 0x1a | 0x1b |
+| /dev/tty3 | UART1 B | 0x1c | 0x1d |
+
+Register layout and interrupt assignments were derived from
+the recovered original Symmetric rs2681.c, rs2681reg.h,
+intvec.s and MAKEDEV sources.
+
+The auxiliary serial channels use OpenSIMH's existing TMXR
+terminal multiplexer and standard ATTACH/DETACH commands:
+
+    attach tty1 3751
+    attach tty2 3752
+    attach tty3 3753
+
+Clients may connect using standard Telnet:
+
+    telnet localhost 3751
+    telnet localhost 3752
+    telnet localhost 3753
+
+Standard SIMH terminal character conversion is supported:
+
+    set tty1 7B
+    set tty1 8B
+
+Seven-bit mode is the default. Initial UNIX login banners
+contained software-generated parity bits, which were identified
+by capturing the transmitted bytes. This was corrected using
+SIMH's existing sim_tt_outcvt and sim_tt_inpcvt functions,
+rather than modifying the historical UNIX software.
+
+Native SYMMETRIX configuration:
+
+    /etc/mknod /dev/tty1 c 0 1
+    /etc/mknod /dev/tty2 c 0 2
+    /etc/mknod /dev/tty3 c 0 3
+
+The original console entry was retained in /etc/ttys,
+with the following auxiliary terminal entries added:
+
+    1Zconsole
+    1ptty1
+    1ptty2
+    1ptty3
+
+The historical p getty entry selects 9600 baud.
+
+Validation:
+
+- All three auxiliary serial devices attach independently.
+- All 27 auxiliary serial regression checks passed.
+- TCP character transmission and reception passed.
+- All six auxiliary interrupt vector checks passed.
+- Seven-bit parity stripping passed.
+- Eight-bit transmission and reception passed.
+- Existing console interrupt and character-width tests passed.
+- Existing system clock regression passed.
+- Original UNIX getty and login successfully operated on
+  all three auxiliary serial ports simultaneously.
+- Interactive shell commands and vi were exercised successfully.
+
+No modifications to the original UNIX kernel, serial driver,
+getty or login binaries were required.
+
+The initial implementation assumes local carrier. Precise
+baud-rate timing, physical modem-control transitions, carrier
+loss and automatic session hangup remain unimplemented or
+unverified. Comprehensive serial stress testing remains
+outstanding.
+
+Milestone tag: s375-serial-terminals-20261228
