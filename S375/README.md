@@ -6,32 +6,90 @@ s/375 UNIX workstation.
 Developed as part of a collaborative Symmetric 375 preservation
 project between BitHistory.org and Bogner Systems.
 
-## Development status
+## Getting started
 
-**As of December 23, 2026, the original Symmetrix UNIX operating
-system successfully boots and runs interactively under OpenSIMH.**
+See [SETUP.md](SETUP.md) for build, installation, network
+configuration and operating instructions.
 
-Implemented and verified:
+The setup script automatically downloads the original
+Monitor 1.11 firmware and latest reconstructed SYMMETRIX
+system image from the Internet Archive.
 
+    make s375
+    ./S375/setup.sh ../system
+    cd ../system
+    ./start-s375.sh
+
+## Development status — December 28, 2026
+
+The Symmetric 375 simulator runs the original RELEASE 4
+SYMMETRIX 4.2 BSD UNIX operating system interactively in
+multiuser mode.
+
+The simulator is suitable for historical software exploration
+and native UNIX development, but does not yet provide exhaustive
+hardware or instruction-level compatibility.
+
+### Implemented and demonstrated
+
+- NS32016 processor and NS32082 memory management.
+- NS32081 floating-point arithmetic and context handling.
+- Hardware interrupts and system clock.
 - Original Monitor 1.11 firmware execution.
-- Original primary and secondary UNIX bootstrap execution.
-- Original 1987 RELEASE 4 SYMMETRIX kernel initialization.
-- NS32016 integer instruction execution and operand addressing.
-- NS32082 virtual memory translation and MMU abort exceptions.
-- Supervisor calls and user-space memory transfers.
-- Initial NS32081 floating-point arithmetic and context handling.
-- Hardware interrupts, priority handling, and WAIT.
-- Interactive serial console input and output.
-- WD1010-compatible floppy reads, writes, and interrupts.
-- Interactive UNIX root shell and external program execution.
-- Persistent filesystem writes across emulator restarts.
+- Original UNIX bootstrap and kernel execution.
+- WD-compatible floppy and MFM hard disk operation.
+- Persistent UNIX filesystem storage.
+- Native C compilation, assembly, linking and execution.
+- Native software restoration and application execution.
+- AMD Am7990 LANCE-compatible Ethernet.
+- TCP/IP, ICMP, Telnet and FTP using the original UNIX
+  networking subsystem.
+- BSD LPD network printing to a modern physical printer.
+- All four original serial terminal channels.
+- Concurrent interactive terminal sessions through
+  standard Open SIMH terminal multiplexer facilities.
 
-Remaining development includes complete CPU instruction coverage,
-accurate timing, authentic monitor command entry, hard disk support,
-complete SCSI and Ethernet emulation, and multiuser UNIX validation.
+### Validation
 
-The historical development sections below document earlier stages
-of implementation and should be read in that context.
+On December 28, 2026:
+
+- All 55 emulator regression test programs passed.
+- The canonical monitor ROM and rescue floppy remained unchanged.
+- Compilation from a pristine Git checkout succeeded.
+- Installation from a fresh GitHub clone and public
+  Internet Archive downloads succeeded.
+- The freshly installed UNIX system booted successfully.
+- Auxiliary terminal connectivity was demonstrated.
+
+An earlier reconstructed system disk image was also successfully
+booted on original Symmetric 375 hardware by Jeremiah Bogner
+on December 26, 2026.
+
+### Known limitations
+
+- CPU instruction and exception behavior has not been
+  exhaustively validated against original hardware.
+- Some historical software requires provisional CPU
+  compatibility behavior, documented in SETUP.md.
+- Processor and peripheral timing is not cycle-accurate.
+- Hard disk geometry is currently fixed.
+- SCSI controller support is preliminary.
+- Ethernet descriptor chaining is not implemented.
+- TAP Ethernet has been validated; other host network
+  backends have not been exhaustively tested.
+- Full physical serial modem control and timing
+  remain unverified.
+- The physical parallel printer interface has not been
+  validated.
+- Historical applications have not been exhaustively tested.
+
+See [CPU-COVERAGE.md](CPU-COVERAGE.md) for detailed processor
+implementation and regression coverage.
+
+The remaining sections document historical development milestones
+and earlier implementation states. Descriptions of incomplete
+functionality in those sections should be interpreted in their
+historical context.
 
 ## Development goals
 
