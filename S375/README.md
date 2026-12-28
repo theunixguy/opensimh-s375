@@ -3,7 +3,8 @@
 An OpenSIMH implementation of the Symmetric Computer Systems
 s/375 UNIX workstation.
 
-Part of the BitHistory.org Symmetric 375 preservation project.
+Developed as part of a collaborative Symmetric 375 preservation
+project between BitHistory.org and Bogner Systems.
 
 ## Development status
 
@@ -43,22 +44,65 @@ of implementation and should be read in that context.
 
 ## Provenance and attribution
 
-OpenSIMH baseline commit:
-87eb7d5e96f9ce0ee6ac183e20160e5c486b0712
+### Project contributors
 
-The MAME NS32000 implementation by Patrick Mackinlay,
-licensed under BSD-3-Clause, is a planned reference for CPU
-development. Selected instruction decoding and execution logic
-has now been adapted from MAME into native C.
+- **Garrett S. Meiers ([BitHistory.org](https://bithistory.org/))**:
+  simulator development, operating system reconstruction, native
+  software restoration, testing and documentation.
 
-Third-party code will retain its original copyright notices,
-license terms and source attribution.
+- **Jeremiah Bogner ([Bogner Systems](https://bognersystems.com/))**:
+  preservation of original Symmetric 375 hardware, firmware and
+  historical software media, hardware research, and validation
+  of the reconstructed operating system on original hardware.
 
-Historical ROMs, disk images and recovered proprietary software
-are maintained separately from the emulator source repository.
+This simulator was made possible through the collaboration of
+both preservation projects.
 
-New S375 framework code is provided under the MIT license.
-The adapted NS32016 core is licensed under BSD-3-Clause.
+### Software ancestry
+
+Open SIMH provides the simulator framework, command interface,
+terminal multiplexer, Ethernet transport and other shared
+simulation facilities.
+
+Open SIMH baseline commit:
+`87eb7d5e96f9ce0ee6ac183e20160e5c486b0712`
+
+- [Open SIMH project](https://opensimh.org/)
+- [Open SIMH source repository](https://github.com/open-simh/simh)
+
+The NS32016 processor core adapts selected instruction decoding
+and execution logic from Patrick Mackinlay's MAME NS32000
+implementation into native C.
+
+- Source: `src/devices/cpu/ns32000/ns32000.cpp`
+- MAME revision: `cc6ee26353d36ed2342548d78da24f8e84e22adf`
+- License: BSD-3-Clause
+- [MAME project](https://github.com/mamedev/mame)
+
+The Ethernet controller implementation draws on the Open SIMH
+VAX LANCE controller by Matt Burke, which in turn acknowledges
+the DEUNA simulator by David T. Hittner.
+
+- Source: `VAX/vax_xs.c` and `VAX/vax_xs.h`
+- Open SIMH baseline revision as identified above.
+- Original copyright and license notices are retained in
+  `s375_en.c`.
+
+### Licensing
+
+New S375 simulator code is provided under the MIT license
+(see `LICENSE`).
+
+The adapted NS32016 processor core is provided under the
+BSD-3-Clause license (see `LICENSE.ns32016`).
+
+Adapted third-party code retains its original copyright
+notices, license conditions and attribution.
+
+Historical firmware, disk images and recovered operating
+system software are maintained separately from the simulator
+source repository. The simulator source licenses do not
+purport to license those historical materials.
 
 ## Physical memory
 

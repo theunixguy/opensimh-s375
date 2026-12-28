@@ -1,5 +1,6 @@
-/* vax_xs.h: LANCE ethernet simulator
+/* s375_en.c: Symmetric 375 LANCE Ethernet simulator
 
+   Copyright (c) 2026, Garrett S. Meiers
    Copyright (c) 2019, Matt Burke
    This module is partly based on the DEUNA simulator, Copyright (c) 2003-2011, David T. Hittner
 
@@ -29,11 +30,11 @@
 
 /* Symmetric 375 LANCE controller.
  *
- * Controller behavior adapted from the existing OpenSIMH VAX
+ * Controller behavior adapted from the existing Open SIMH VAX
  * LANCE implementation and historical S375 driver definitions.
  *
- * This stage implements register access and initialization DMA.
- * Packet processing and host Ethernet attachment follow separately.
+ * Upstream reference: VAX/vax_xs.c and VAX/vax_xs.h
+ * Revision: 87eb7d5e96f9ce0ee6ac183e20160e5c486b0712
  */
 
 #include "s375_en.h"
