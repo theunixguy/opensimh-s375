@@ -799,3 +799,83 @@ The historical operating-system disk image and firmware
 are not included in this source repository.
 
 Milestone tag: `s375-unix-network-20261225`
+
+
+### NS32081 floating-point comparison correction — December 28, 2026
+
+An intermittent crash while playing the original BSD Snake game
+under SYMMETRIX led to the discovery of incorrect floating-point
+comparison condition flags in the NS32016/NS32081 emulation.
+
+The original 54,476-byte core dump and 37,888-byte executable
+were examined offline. All 27,648 bytes of executable text
+matched the text segment contained in the core dump.
+
+The saved processor state identified the faulting instruction:
+
+    PC:          0x0000129A
+    Function:    chase()
+    Instruction: REMD -12(FP),R0
+    Dividend:    629
+    Divisor:     0
+
+Although the shell reported "Virtual time alarm", the saved
+kernel stack contained evidence of signal 26. The original
+National Semiconductor signal definitions identify signal 26
+as SIGDVZ (integer divide by zero), while SIGVTALRM is 30.
+
+A separate native C test verified that virtual interval timers
+correctly expired and delivered signal 30.
+
+Further examination of the Snake core dump revealed that the
+snake had moved outside the playing area. The chase algorithm
+then rejected all possible moves, resulting in a zero total
+weight and an integer remainder operation with a zero divisor.
+
+Disassembly of chase() identified floating-point comparisons
+that could incorrectly select a prohibited move with zero weight.
+
+A standalone native C regression program reproduced incorrect
+comparison behavior independently of Snake:
+
+    0.0 <= 0.0  returned FALSE
+    0.0 >  0.0  returned TRUE
+    1.0 <= 1.0  returned FALSE
+    1.0 >  1.0  returned TRUE
+
+The NS32081 floating-point unit datasheet specifies that CMPf
+must set Z for numeric equality, set N for strictly greater
+operands, clear L, and treat positive and negative zero as equal.
+
+The emulator was corrected accordingly:
+
+- Set N only when the first operand is strictly greater.
+- Set Z using numeric rather than bitwise equality.
+- Unconditionally clear L during floating-point comparisons.
+
+Reference:
+National Semiconductor NS32081 floating-point unit datasheet,
+Section 2.2.3, Comparison.
+
+https://www.tvsat.com.pl/pdf/n/ns32081_nsc.pdf
+
+Validation:
+
+- All existing floating-point arithmetic tests passed.
+- All 16 new CMPF and CMPL regression cases passed.
+- 51 automated regression suites passed.
+- Three argument-dependent suites were not exercised.
+- The original native C comparison executable produced correct
+  results after deployment of the corrected emulator.
+- Snake successfully ran during subsequent interactive testing.
+
+The floating-point comparison defect is confirmed and provides
+a plausible explanation for the observed Snake crash. The exact
+original gameplay sequence has not been reproduced, and Snake
+has not been exhaustively tested.
+
+No modifications to Snake, the historical SYMMETRIX kernel,
+or its installed runtime libraries were required.
+
+A verified system disk and emulator checkpoint was created
+before deployment of the corrected emulator.

@@ -926,13 +926,13 @@ static t_stat fp_instruction(NS32016_STATE *s,
                 break;
 
             case 2:
-                s->psr &= ~(PSR_N | PSR_Z);
+                /* NS32081 CMPf comparison semantics. */
+                s->psr &= ~(PSR_N | PSR_Z | PSR_L);
 
-                /* Match the local NS32081 reference. */
-                if (a == b)
+                if (x == y)
                     s->psr |= PSR_Z;
 
-                if (x >= y)
+                if (x > y)
                     s->psr |= PSR_N;
 
                 s->fsr &= ~7u;

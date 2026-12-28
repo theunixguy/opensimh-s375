@@ -145,4 +145,73 @@ verify("Odd-register double-precision low half", 0x2018,
 print("Stack restoration: PASS")
 print("TRUNCLD: PASS")
 print("CMPL: PASS")
+
+# NS32081 comparison flag regression tests.
+def verify_comparisons():
+    cases = [
+        ("zero equality",       0.0,  0.0, 0x40),
+        ("positive equality",   1.0,  1.0, 0x40),
+        ("negative equality",  -1.0, -1.0, 0x40),
+        ("greater than",        2.0,  1.0, 0x80),
+        ("less than",           1.0,  2.0, 0x00),
+        ("negative ordering",  -2.0, -1.0, 0x00),
+        ("signed zero",         0.0, -0.0, 0x40),
+        ("reverse signed zero",-0.0,  0.0, 0x40),
+    ]
+
+    for single in (True, False):
+        mnemonic = "CMPF" if single else "CMPL"
+        fmt = ">f" if single else ">d"
+
+        for name, src, dst, flags in cases:
+            mov = (20 << 11) | (1 << 2) | int(single)
+            cmp = (20 << 11) | (2 << 2) | int(single)
+
+            code = (
+                bytes([0xBE]) +
+                mov.to_bytes(2, "little") +
+                struct.pack(fmt, dst) +
+                bytes([0xBE]) +
+                cmp.to_bytes(2, "little") +
+                struct.pack(fmt, src)
+            )
+
+            cmds = [
+                f"deposit {0x1000+i:X} {b:02X}"
+                for i, b in enumerate(code)
+            ]
+
+            cmds += [
+                "deposit cfg 2",
+                "deposit sp0 9000",
+                "deposit psr 00E5",
+                "deposit pc 1000",
+                "step 2",
+                "examine pc",
+                "examine psr",
+                "exit",
+                ""
+            ]
+
+            out = subprocess.run(
+                [str(SIM)],
+                input="\n".join(cmds),
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=True
+            ).stdout
+
+            # Preserve C and F; replace N, Z and L.
+            expected = 0x21 | flags
+
+            assert f"PC:\t{0x1000+len(code):08X}" in out, out
+            assert f"PSR:\t{expected:04X}" in out, (
+                mnemonic, name, expected, out
+            )
+
+            print(f"{mnemonic} {name}: PASS")
+
+verify_comparisons()
+
 print("ALL FLOATING-POINT ARITHMETIC TESTS PASSED")
